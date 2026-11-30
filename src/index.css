@@ -1,0 +1,247 @@
+@import "tailwindcss";
+
+/* ============================================================
+   RHCSA FORGE — Duolingo-grade design system (RHEL 10 edition)
+   Two themes: vibrant Duolingo Dark (default) + Crisp Daylight.
+   Semantic surfaces come from CSS vars so every utility flips
+   with [data-theme="light"]. Terminal always stays dark.
+   ============================================================ */
+
+@theme {
+  --font-display: "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* High-energy action palette */
+  --color-duo-green: #58cc02;
+  --color-duo-green-edge: #46a302;
+  --color-duo-green-deep: #3d8b01;
+  --color-duo-blue: #1cb0f6;
+  --color-duo-blue-edge: #1899d6;
+  --color-duo-blue-deep: #1279aa;
+  --color-duo-gold: #ffc800;
+  --color-duo-gold-edge: #e5a400;
+  --color-duo-gold-deep: #c28a00;
+  --color-duo-coral: #ff4b4b;
+  --color-duo-coral-edge: #d62828;
+  --color-duo-coral-deep: #b02020;
+  --color-duo-violet: #ce82ff;
+  --color-duo-violet-edge: #a55eea;
+  --color-duo-violet-deep: #7d3fc4;
+  --color-crimson: #d40000;
+  --color-crimson-edge: #a80000;
+  --color-crimson-bright: #ff5a52;
+
+  /* Legacy forge aliases (kept for any straggler classes) */
+  --color-forge-red: #d40000;
+  --color-forge-border: #30363d;
+  --color-forge-panel: #161b22;
+}
+
+:root {
+  color-scheme: dark;
+  --surface: #131f24;          /* deep slate-navy page */
+  --surface-raised: #182a31;
+  --surface-elevated: #1c2e35; /* cards */
+  --surface-hover: #24404a;
+  --stroke: #2b434e;           /* crisp 2px borders */
+  --stroke-strong: #3f5e6b;
+  --text-hi: #f1f7fa;
+  --text-mid: #a9bcc7;
+  --text-low: #8fa9b5;
+  --code-bg: #0d171c;
+  --term-bg: #0a1114;
+  --overlay: rgba(5, 10, 13, 0.8);
+  --glow-green: rgba(88, 204, 2, 0.35);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --surface: #ffffff;
+  --surface-raised: #f6fafc;
+  --surface-elevated: #eef5f9;
+  --surface-hover: #e0edf3;
+  --stroke: #d7e3ea;
+  --stroke-strong: #b3c9d4;
+  --text-hi: #16272f;
+  --text-mid: #4d6472;
+  --text-low: #5b7280;
+  --code-bg: #f0f6f9;
+  --term-bg: #0a1114; /* terminal stays dark in daylight mode */
+  --overlay: rgba(240, 248, 252, 0.85);
+  --glow-green: rgba(88, 204, 2, 0.25);
+}
+
+@theme inline {
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-hover: var(--surface-hover);
+  --color-stroke: var(--stroke);
+  --color-stroke-strong: var(--stroke-strong);
+  --color-text-hi: var(--text-hi);
+  --color-text-mid: var(--text-mid);
+  --color-text-low: var(--text-low);
+  --color-code-bg: var(--code-bg);
+  --color-term-bg: var(--term-bg);
+}
+
+html, body, #root { height: 100%; }
+body {
+  background: var(--surface);
+  color: var(--text-hi);
+  font-family: var(--font-display);
+  font-weight: 700;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: rgba(88, 204, 2, 0.35); }
+
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: var(--stroke-strong); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* ------------------------------------------------------------
+   Chunky 3D tactile components (the Duolingo signature)
+   ------------------------------------------------------------ */
+.btn3d {
+  --btn-face: var(--surface-elevated);
+  --btn-edge: var(--stroke-strong);
+  --btn-text: var(--text-hi);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: var(--btn-face);
+  color: var(--btn-text);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 4px 0 0 var(--btn-edge);
+  transition: transform 0.07s ease, box-shadow 0.07s ease, filter 0.12s ease;
+  white-space: nowrap;
+}
+.btn3d:hover:not(:disabled) { filter: brightness(1.07); }
+.btn3d:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 0 0 0 var(--btn-edge); }
+.btn3d:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn3d:focus-visible { outline: 3px solid var(--color-duo-blue); outline-offset: 2px; }
+
+.btn-sm { padding: 0.375rem 0.75rem; font-size: 0.72rem; border-radius: 10px; box-shadow: 0 3px 0 0 var(--btn-edge); }
+.btn-sm:active:not(:disabled) { transform: translateY(3px); }
+.btn-md { padding: 0.625rem 1.25rem; font-size: 0.85rem; }
+.btn-lg { padding: 0.875rem 1.75rem; font-size: 1rem; border-radius: 16px; box-shadow: 0 6px 0 0 var(--btn-edge); }
+.btn-lg:active:not(:disabled) { transform: translateY(5px); }
+
+.btn-green   { --btn-face: var(--color-duo-green);   --btn-edge: var(--color-duo-green-edge);   --btn-text: #061119; }
+.btn-blue    { --btn-face: var(--color-duo-blue);    --btn-edge: var(--color-duo-blue-edge);    --btn-text: #061119; }
+.btn-gold    { --btn-face: var(--color-duo-gold);    --btn-edge: var(--color-duo-gold-edge);    --btn-text: #5a4200; }
+.btn-coral   { --btn-face: var(--color-duo-coral);   --btn-edge: var(--color-duo-coral-edge);   --btn-text: #061119; }
+.btn-violet  { --btn-face: var(--color-duo-violet);  --btn-edge: var(--color-duo-violet-edge);  --btn-text: #061119; }
+.btn-crimson { --btn-face: var(--color-crimson);     --btn-edge: var(--color-crimson-edge);     --btn-text: #ffffff; }
+.btn-slate   { --btn-face: var(--surface-elevated);  --btn-edge: var(--stroke);                 --btn-text: var(--text-mid); border-color: var(--stroke); }
+
+.card3d {
+  background: var(--surface-elevated);
+  border: 2px solid var(--stroke);
+  border-radius: 18px;
+  box-shadow: 0 4px 0 0 var(--stroke);
+}
+.card3d-hover { transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.12s ease; }
+.card3d-hover:hover { transform: translateY(-2px); box-shadow: 0 6px 0 0 var(--stroke); }
+
+/* circular path node */
+.node3d {
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  box-shadow: 0 6px 0 0 var(--node-edge, var(--stroke-strong)), 0 0 24px 0 var(--node-glow, transparent);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+}
+.node3d:active { transform: translateY(5px); box-shadow: 0 1px 0 0 var(--node-edge, var(--stroke-strong)), 0 0 24px 0 var(--node-glow, transparent); }
+.node3d:hover { filter: brightness(1.08); }
+
+/* pill / chip */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  padding: 0.2rem 0.65rem;
+  font-weight: 800;
+  font-size: 0.72rem;
+  border: 2px solid var(--stroke);
+  background: var(--surface-raised);
+  color: var(--text-mid);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------
+   Terminal (always dark, both themes)
+   ------------------------------------------------------------ */
+.term-surface {
+  background: var(--term-bg);
+  border: 2px solid #22323b;
+  border-radius: 14px;
+  color: #c9e3ee;
+  font-family: var(--font-mono);
+}
+.term-chrome { background: #10202a; border-color: #22323b; }
+.in-code {
+  background: var(--code-bg);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+}
+
+/* inline code badge used by <RichText /> */
+.inline-code {
+  background: var(--code-bg);
+  border: 1px solid var(--stroke-strong);
+  border-radius: 6px;
+  padding: 0.05rem 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: #58cc02;
+  white-space: nowrap;
+}
+.inline-bold { font-weight: 900; color: var(--text-hi); }
+
+/* glossy chunky progress bar */
+.gloss::after {
+  content: '';
+  position: absolute;
+  inset: 0 55% 45% 0;
+  border-radius: inherit;
+  background: linear-gradient(105deg, rgba(255,255,255,0.42), rgba(255,255,255,0.06) 90%);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------
+   Motion
+   ------------------------------------------------------------ */
+.caret-blink { animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.pulse-ring { animation: pulsering 1.8s ease-out infinite; }
+@keyframes pulsering {
+  0%   { box-shadow: 0 0 0 0 var(--glow-green); }
+  70%  { box-shadow: 0 0 0 14px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.bob { animation: bob 2.2s ease-in-out infinite; }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+
+.wiggle { animation: wiggle 0.45s ease-in-out; }
+@keyframes wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-3deg); }
+  75% { transform: rotate(3deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-ring, .bob, .wiggle, .caret-blink { animation: none; }
+}

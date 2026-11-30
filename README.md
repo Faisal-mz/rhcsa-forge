@@ -2,10 +2,15 @@
 
 A **local-first, 100% hands-on** 20-day interactive trainer for the Red Hat EX200 (RHCSA on RHEL 10) exam. This is *not* a reading or multiple-choice app — every task is solved by **typing real commands into a simulated RHEL 10 shell**, editing config files in a built-in line-numbered editor, and being graded on **two axes: immediate functionality AND reboot persistence**.
 
+**🎮 Play it live: [https://faisal-mz.github.io/rhcsa-forge/](https://faisal-mz.github.io/rhcsa-forge/)**
+
 Everything works **offline and deterministically** — no API key required. An optional OpenRouter AI coach (bring-your-own-key) is the only online feature.
 
 ## Quick start
 
+**Online (nothing to install):** open [https://faisal-mz.github.io/rhcsa-forge/](https://faisal-mz.github.io/rhcsa-forge/) — every push to `main` auto-deploys via GitHub Actions.
+
+**Local:**
 ```bash
 npm install
 npm run dev        # → http://localhost:5173

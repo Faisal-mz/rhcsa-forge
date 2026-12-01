@@ -3,6 +3,7 @@ import { Zap, ChevronRight, RotateCcw, ArrowLeft } from 'lucide-react';
 import type { Day, QuizTask, QuizReport } from '../types';
 import TerminalLab, { type TerminalLabHandle } from './TerminalLab';
 import { gradeQuiz } from '../engine/quizGenerator';
+import { extractTaskPaths } from '../engine/vmAdapter';
 import { RNG } from '../engine/rng';
 import RichText from './RichText';
 import { Btn3D, Card3D } from './ui';
@@ -15,6 +16,8 @@ export default function DrillTrainer({ days, onBack }: { days: Day[]; onBack: ()
   const [idx, setIdx] = useState(0);
   const [report, setReport] = useState<QuizReport | null>(null);
   const [streak, setStreak] = useState(0);
+  const [grading, setGrading] = useState(false);
+  const [gradeErr, setGradeErr] = useState('');
   const labRef = useRef<TerminalLabHandle>(null);
 
   function next() {
@@ -26,15 +29,27 @@ export default function DrillTrainer({ days, onBack }: { days: Day[]; onBack: ()
     setTasks(filtered.length ? filtered : fresh);
     setIdx(0);
     setReport(null);
+    setGradeErr('');
   }
 
-  function grade() {
-    const vm = labRef.current?.getVm();
-    if (!vm || !tasks.length) return;
+  async function grade() {
+    const handle = labRef.current;
+    if (!handle || !tasks.length || grading) return;
     const task = tasks[idx];
-    const r = gradeQuiz([task], vm, false);
-    setReport(r);
-    if (r.passed) { setStreak(s => s + 1); sfxChime(); } else { setStreak(0); sfxBuzz(); }
+    setGrading(true);
+    setGradeErr('');
+    try {
+      const extraPaths = extractTaskPaths(task.setup, task.configFiles, [task.prompt, task.solution]);
+      const vm = await handle.inspectVmForGrade(extraPaths);
+      const r = gradeQuiz([task], vm, false);
+      setReport(r);
+      if (r.passed) { setStreak(s => s + 1); sfxChime(); } else { setStreak(0); sfxBuzz(); }
+    } catch (e) {
+      sfxBuzz();
+      setGradeErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGrading(false);
+    }
   }
 
   if (dayNum == null) {
@@ -84,9 +99,10 @@ export default function DrillTrainer({ days, onBack }: { days: Day[]; onBack: ()
             <div className="text-sm font-extrabold text-text-hi">{task.title}</div>
             <div className="text-sm text-text-mid mt-1 leading-relaxed"><RichText text={task.prompt} /></div>
             <div className="mt-2 flex items-center gap-2 flex-wrap">
-              <Btn3D variant="green" size="sm" onClick={grade}>Check Answer</Btn3D>
+              <Btn3D variant="green" size="sm" disabled={grading} onClick={() => void grade()}>{grading ? 'Inspecting…' : 'Check Answer'}</Btn3D>
               <Btn3D variant="slate" size="sm" onClick={next}><RotateCcw size={12} /> new task</Btn3D>
-              {report && (
+              {gradeErr && <span className="text-xs font-bold text-[#ff4b4b]">✘ {gradeErr}</span>}
+              {report && !gradeErr && (
                 <span className={`text-xs font-bold ${passed ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
                   {passed ? '✓ correct (functionality + persistence)' : `✘ ${g?.messages[0] ?? 'check the notes'}`}
                 </span>

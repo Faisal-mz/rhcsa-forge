@@ -1,14 +1,31 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { SquareTerminal, BookOpen, RotateCcw, FileCode2, X } from 'lucide-react';
-import { freshVM, writeFile, getFile, resolvePath } from '../engine/virtualSystem';
+import { SquareTerminal, BookOpen, RotateCcw, FileCode2, X, Server, RefreshCw, Wrench, Settings as SettingsIcon, Download } from 'lucide-react';
+import { freshVM, getFile, resolvePath, cloneVM, simulateReboot } from '../engine/virtualSystem';
 import type { RhelVM } from '../engine/virtualSystem';
 import { execLine, emptyCtx, type ExecCtx } from '../engine/commandParser';
 import { vimWriteToVm } from '../utils/vimBridge';
 import { RNG } from '../engine/rng';
+import { useVmSettings } from '../context/VmContext';
+import {
+  checkBridgeHealth,
+  computeProvisionOps,
+  execOnVmStream,
+  getBridgeScriptUrl,
+  inspectVm,
+  interruptVmSession,
+  provisionVm,
+  readVmFile,
+  rebootVm,
+  resetVmSession,
+  testVmNode,
+  writeVmFile,
+} from '../engine/vmAdapter';
 import VimEditor from './VimEditor';
 
 export interface TerminalLabHandle {
   getVm: () => RhelVM;
+  inspectVmForGrade: (extraPaths?: string[]) => Promise<RhelVM>;
+  rebootForGrade: (extraPaths?: string[], onStatus?: (msg: string) => void) => Promise<{ pre: RhelVM; post: RhelVM }>;
   reset: () => void;
 }
 
@@ -62,13 +79,14 @@ function rehydrateVM(raw: RhelVM): RhelVM {
   return raw;
 }
 
-const PROMPT_W = (user: string, cwd: string) => {
+const PROMPT_W = (user: string, host: string, cwd: string) => {
   let short = cwd;
-  if (cwd === '/root') short = '~';
+  if (cwd === '~' || cwd === '/root') short = '~';
   else if (cwd.startsWith('/root/')) short = '~' + cwd.slice('/root'.length);
   else if (cwd === '/') short = '/';
+  else if (cwd.startsWith('~/')) short = cwd;
   else short = cwd.split('/').pop() || '/';
-  return `[${user}@node1 ${short}]# `;
+  return `[${user}@${host} ${short}]# `;
 };
 
 const COMMON_CMDS = [
@@ -103,7 +121,6 @@ function completeToken(input: string, candidates: string[]): { text: string; rep
     return { text: parts.join(' ') + (hits[0].endsWith('/') ? '' : ' '), replaced: true };
   }
   if (hits.length > 1) {
-    // extend to the longest common prefix
     let prefix = hits[0];
     for (const h of hits) { while (!h.startsWith(prefix)) prefix = prefix.slice(0, -1); }
     if (prefix.length > last.length) { parts[parts.length - 1] = prefix; return { text: parts.join(' '), replaced: true }; }
@@ -111,7 +128,35 @@ function completeToken(input: string, candidates: string[]): { text: string; rep
   return { text: input, replaced: false };
 }
 
+function resolveRemotePath(cwd: string, target: string): string {
+  if (target.startsWith('/')) return target;
+  const base = cwd === '~' || !cwd ? '/root' : cwd.replace(/\/+$/, '');
+  return `${base}/${target}`;
+}
+
+function parseEditorCommand(line: string): string | null {
+  const parts = line.trim().split(/\s+/);
+  if (parts.length === 2 && (parts[0] === 'vim' || parts[0] === 'vi' || parts[0] === 'nano')) {
+    return parts[1];
+  }
+  return null;
+}
+
+interface SshPromptState {
+  user: string;
+  host: string;
+  cwd: string;
+}
+
 const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ setup, configFiles, resetKey, onOpenMan, hintBar, persistNamespace }, ref) {
+  const vmCfg = useVmSettings();
+  const isSsh = vmCfg.executionMode === 'ssh';
+  const activeNode = useMemo(
+    () => vmCfg.vmNodes.find(n => n.id === vmCfg.activeNodeId) ?? vmCfg.vmNodes[0],
+    [vmCfg.vmNodes, vmCfg.activeNodeId],
+  );
+  const sessionIdRef = useRef(`rf-${Math.random().toString(36).slice(2, 10)}`);
+
   const buildVm = () => {
     const v = freshVM(new RNG(Math.floor(Math.random() * 2 ** 31)));
     try {
@@ -137,16 +182,27 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
   const histIdxRef = useRef(-1);
   const candidates = useMemo(() => buildCandidates(vm), [vm]);
 
+  // Simulator lines (restored from the persisted lab snapshot when available)
   const [lines, setLines] = useState<TerminalLine[]>(() => (initialSnapshot ? initialSnapshot.lines : WELCOME));
   const linesRef = useRef(lines);
   useEffect(() => { linesRef.current = lines; }, [lines]);
   const persistTimerRef = useRef<number | null>(null);
+  // SSH per-node lines, prompts, and connection status
+  const [sshLinesByNode, setSshLinesByNode] = useState<Record<string, TerminalLine[]>>({});
+  const [sshPromptByNode, setSshPromptByNode] = useState<Record<string, SshPromptState>>({});
+  const [nodeOnline, setNodeOnline] = useState<Record<string, 'ok' | 'err' | 'checking'>>({});
+  const [bridgeOnline, setBridgeOnline] = useState<boolean | null>(null);
+  const [bridgeErr, setBridgeErr] = useState('');
+  const [sshRunning, setSshRunning] = useState(false);
+  const [staging, setStaging] = useState(false);
+
   const [input, setInput] = useState('');
   const [vimPath, setVimPath] = useState<string | null>(null);
   const [vimContent, setVimContent] = useState('');
   const [vimReadOnly, setVimReadOnly] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   function writePersist() {
     if (!persistNamespace) return;
@@ -175,6 +231,58 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
       persistTimerRef.current = null;
     }
   }
+
+  // SSH provisioning plan (live VM mode)
+  const provisionOps = useMemo(() => computeProvisionOps(setup, configFiles), [setup, configFiles]);
+
+  // Check bridge + active node connectivity when SSH mode is active
+  async function probeBridgeAndNode(node = activeNode) {
+    if (!isSsh || !node) return;
+    setNodeOnline(prev => ({ ...prev, [node.id]: 'checking' }));
+    const h = await checkBridgeHealth(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken);
+    setBridgeOnline(h.ok);
+    setBridgeErr(h.ok ? '' : (h.error || 'Bridge unreachable'));
+    if (!h.ok) {
+      setNodeOnline(prev => ({ ...prev, [node.id]: 'err' }));
+      return;
+    }
+    const t = await testVmNode(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, node);
+    setNodeOnline(prev => ({ ...prev, [node.id]: t.ok ? 'ok' : 'err' }));
+    if (t.ok) {
+      setSshPromptByNode(prev => ({
+        ...prev,
+        [node.id]: {
+          user: t.user || prev[node.id]?.user || 'root',
+          host: (t.hostname || node.label || node.id).split('.')[0],
+          cwd: prev[node.id]?.cwd || '~',
+        },
+      }));
+      setSshLinesByNode(prev => {
+        if (prev[node.id]?.length) return prev;
+        return {
+          ...prev,
+          [node.id]: [
+            { kind: 'sys', text: `Connected to ${node.label} (ssh ${node.sshTarget}) — ${t.os || 'RHEL'} · kernel ${t.kernel || '?'}` },
+            { kind: 'sys', text: 'Real VM mode active — commands run directly on the VM. vim/vi opens the modal editor over SSH.' },
+          ],
+        };
+      });
+    } else {
+      setSshLinesByNode(prev => {
+        const cur = prev[node.id] ?? [];
+        const msg = `SSH test failed for ${node.label} (${node.sshTarget}): ${t.error || 'connection error'}`;
+        if (cur.some(l => l.text === msg)) return prev;
+        return { ...prev, [node.id]: [...cur, { kind: 'err', text: msg }] };
+      });
+    }
+  }
+
+  useEffect(() => {
+    if (isSsh && activeNode) {
+      void probeBridgeAndNode(activeNode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSsh, activeNode?.id, activeNode?.sshTarget, vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken]);
 
   // build/restore effect: on mount and whenever resetKey changes, a persisted snapshot
   // for the current namespace wins over a fresh VM build (restores exactly what was on screen).
@@ -208,7 +316,46 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
 
   useImperativeHandle(ref, () => ({
     getVm: () => vmRef.current,
+    inspectVmForGrade: async (extraPaths: string[] = []) => {
+      if (!isSsh || !activeNode) return vmRef.current;
+      const snap = await inspectVm(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, extraPaths);
+      vmRef.current = snap;
+      setVm(snap);
+      return snap;
+    },
+    rebootForGrade: async (extraPaths: string[] = [], onStatus?: (msg: string) => void) => {
+      if (!isSsh || !activeNode) {
+        const pre = cloneVM(vmRef.current);
+        const post = cloneVM(vmRef.current);
+        simulateReboot(post);
+        return { pre, post };
+      }
+      onStatus?.(`Inspecting pre-reboot state on ${activeNode.label} (${activeNode.sshTarget})…`);
+      const pre = await inspectVm(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, extraPaths);
+      if (vmCfg.realRebootOnGrade) {
+        onStatus?.(`Sending systemctl reboot to ${activeNode.label} and waiting for SSH…`);
+        await rebootVm(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, sessionIdRef.current, activeNode);
+        onStatus?.(`SSH back online — inspecting post-reboot state…`);
+        const post = await inspectVm(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, extraPaths);
+        vmRef.current = post;
+        setVm(post);
+        return { pre, post };
+      }
+      onStatus?.('Running persistence verification against live VM configuration…');
+      const post = cloneVM(pre);
+      simulateReboot(post);
+      return { pre, post };
+    },
     reset: () => {
+      if (isSsh && activeNode) {
+        void resetVmSession(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, sessionIdRef.current, activeNode);
+        setSshLinesByNode(prev => ({
+          ...prev,
+          [activeNode.id]: [{ kind: 'sys', text: `(fresh SSH session for ${activeNode.label} · ${activeNode.sshTarget})` }],
+        }));
+        setEditor(null);
+        return;
+      }
       const v = buildVm();
       vmRef.current = v;
       setVm(v);
@@ -218,13 +365,39 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     },
   }));
 
+  const displayedLines = isSsh && activeNode ? (sshLinesByNode[activeNode.id] ?? []) : lines;
+
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [lines, vimPath]);
+  }, [displayedLines, vimPath]);
 
-  const prompt = PROMPT_W(ctxRef.current.user, ctxRef.current.cwd);
+  const activeSshPrompt: SshPromptState = (activeNode && sshPromptByNode[activeNode.id]) || {
+    user: 'root',
+    host: activeNode?.label || 'node1',
+    cwd: '~',
+  };
 
-  function push(l: TerminalLine[]) { setLines(prev => [...prev, ...l]); }
+  const prompt = isSsh
+    ? PROMPT_W(activeSshPrompt.user, activeSshPrompt.host, activeSshPrompt.cwd)
+    : PROMPT_W(ctxRef.current.user, 'node1', ctxRef.current.cwd);
+
+  function push(l: TerminalLine[]) {
+    if (isSsh && activeNode) {
+      const nid = activeNode.id;
+      setSshLinesByNode(prev => ({ ...prev, [nid]: [...(prev[nid] ?? []), ...l] }));
+    } else {
+      setLines(prev => [...prev, ...l]);
+    }
+  }
+
+  function clearScreen() {
+    if (isSsh && activeNode) {
+      const nid = activeNode.id;
+      setSshLinesByNode(prev => ({ ...prev, [nid]: [] }));
+    } else {
+      setLines([]);
+    }
+  }
 
   function setEditor(next: { path: string; content: string; readOnly: boolean } | null) {
     setVimPath(next?.path ?? null);
@@ -233,12 +406,106 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     if (!next) requestAnimationFrame(() => inputRef.current?.focus());
   }
 
+  async function stagePrerequisitesOnVm() {
+    if (!isSsh || !activeNode || !provisionOps.length || staging) return;
+    setStaging(true);
+    try {
+      await provisionVm(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, provisionOps);
+      push([{ kind: 'sys', text: `✓ Staged ${provisionOps.length} lab prerequisite(s) onto ${activeNode.label} (${activeNode.sshTarget})` }]);
+    } catch (e) {
+      push([{ kind: 'err', text: `Stage failed: ${e instanceof Error ? e.message : String(e)}` }]);
+    } finally {
+      setStaging(false);
+    }
+  }
+
+  async function runSshCommand(line: string) {
+    if (!activeNode) return;
+    if (line === 'help') {
+      push([{ kind: 'sys', text: `Live SSH mode (${activeNode.label} → ssh ${activeNode.sshTarget}). Built-ins: clear, vim/vi <file>, Ctrl+C interrupt. Switch nodes in toolbar.` }]);
+      setInput('');
+      return;
+    }
+    if (line === 'clear') {
+      clearScreen();
+      setInput('');
+      return;
+    }
+
+    const editorTarget = parseEditorCommand(line);
+    if (editorTarget) {
+      const fullPath = resolveRemotePath(activeSshPrompt.cwd, editorTarget);
+      setInput('');
+      try {
+        const res = await readVmFile(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, fullPath);
+        if (res.isDir) {
+          push([{ kind: 'err', text: `vim: ${fullPath} is a directory` }]);
+          return;
+        }
+        setEditor({ path: fullPath, content: res.exists ? res.content : '', readOnly: false });
+        push([{ kind: 'sys', text: `── editing ${fullPath} on ${activeNode.label} (NORMAL mode). :wq writes over SSH ──` }]);
+      } catch (e) {
+        push([{ kind: 'err', text: `Could not open ${fullPath}: ${e instanceof Error ? e.message : String(e)}` }]);
+      }
+      return;
+    }
+
+    setInput('');
+    setSshRunning(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const nid = activeNode.id;
+
+    try {
+      await execOnVmStream(
+        vmCfg.vmBridgeUrl,
+        vmCfg.vmBridgeToken,
+        sessionIdRef.current,
+        activeNode,
+        line,
+        {
+          onOut: text => {
+            const chunks = text.replace(/\r/g, '').split('\n');
+            if (chunks[chunks.length - 1] === '') chunks.pop();
+            if (chunks.length) push(chunks.map(t => ({ kind: 'out' as const, text: t })));
+          },
+          onErr: text => {
+            const chunks = text.replace(/\r/g, '').split('\n');
+            if (chunks[chunks.length - 1] === '') chunks.pop();
+            if (chunks.length) push(chunks.map(t => ({ kind: 'err' as const, text: t })));
+          },
+          onDone: info => {
+            setSshPromptByNode(prev => ({
+              ...prev,
+              [nid]: { user: info.user, host: info.host, cwd: info.cwd },
+            }));
+          },
+        },
+        controller.signal,
+      );
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') {
+        push([{ kind: 'err', text: e instanceof Error ? e.message : String(e) }]);
+      }
+    } finally {
+      abortRef.current = null;
+      setSshRunning(false);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }
+
   function runCommand(raw: string) {
     const line = raw.trim();
     push([{ kind: 'in', text: `${prompt}${line}` }]);
     if (!line) return;
     histRef.current.push(line);
     histIdxRef.current = -1;
+
+    if (isSsh) {
+      void runSshCommand(line);
+      return;
+    }
+
     if (line === 'help') {
       push([{ kind: 'sys', text: 'Built-ins: man <cmd>, clear, history — ~70 real RHEL 10 commands simulated. Tab = completion, ↑/↓ = history.' }]);
       setInput('');
@@ -249,7 +516,7 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     const out = result.stdout.map(t => ({ kind: 'out' as const, text: t }));
     const err = result.stderr.map(t => ({ kind: 'err' as const, text: t }));
     push([...out, ...err]);
-    if (result.cleared) setLines([]);
+    if (result.cleared) clearScreen();
     if (result.editor) {
       const path = result.editor;
       const f = getFile(vmRef.current, path);
@@ -266,7 +533,19 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     schedulePersist();
   }
 
-  function onVimWrite(path: string, content: string) {
+  async function onVimWrite(path: string, content: string) {
+    if (isSsh && activeNode) {
+      const normalized = content.endsWith('\n') ? content : content + '\n';
+      try {
+        const res = await writeVmFile(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, path, normalized);
+        if (!res.ok) throw new Error(res.error || 'Write failed');
+        push([{ kind: 'sys', text: `── wrote ${path} to ${activeNode.label} (${normalized.split('\n').length} lines) ──` }]);
+        setEditor(null);
+      } catch (e) {
+        push([{ kind: 'err', text: `Failed writing ${path}: ${e instanceof Error ? e.message : String(e)}` }]);
+      }
+      return;
+    }
     vimWriteToVm(vmRef.current, path, content);
     push([{ kind: 'sys', text: `── wrote ${path} (${content.split('\n').length} lines) — back at the bash prompt ──` }]);
     setEditor(null);
@@ -280,19 +559,19 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (vimPath) return; // vim has the keyboard
-    if (e.key === 'Enter') { e.preventDefault(); runCommand(input); }
-    else if (e.key === 'Tab') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!sshRunning) runCommand(input);
+    } else if (e.key === 'Tab') {
       e.preventDefault();
       const c = completeToken(input, candidates);
       if (c.replaced) setInput(c.text);
       else {
-        // no unique match — list options
         const last = input.split(' ').pop() ?? '';
         const hits = candidates.filter(x => x.startsWith(last)).slice(0, 12);
         if (hits.length) push([{ kind: 'sys', text: hits.join('   ') }]);
       }
-    }
-    else if (e.key === 'ArrowUp') {
+    } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       const h = histRef.current;
       if (!h.length) return;
@@ -305,27 +584,94 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
       histIdxRef.current++;
       if (histIdxRef.current >= h.length) { histIdxRef.current = -1; setInput(''); }
       else setInput(h[histIdxRef.current]);
-    } else if (e.key === 'l' && e.ctrlKey) { e.preventDefault(); setLines([]); }
-    else if (e.key === 'c' && e.ctrlKey) { e.preventDefault(); push([{ kind: 'in', text: `${prompt}${input}^C` }]); setInput(''); }
+    } else if (e.key === 'l' && e.ctrlKey) {
+      e.preventDefault();
+      clearScreen();
+    } else if (e.key === 'c' && e.ctrlKey) {
+      e.preventDefault();
+      if (isSsh && sshRunning && activeNode) {
+        abortRef.current?.abort();
+        void interruptVmSession(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, sessionIdRef.current, activeNode);
+        push([{ kind: 'sys', text: '^C (session interrupted & reset)' }]);
+        setSshRunning(false);
+        return;
+      }
+      push([{ kind: 'in', text: `${prompt}${input}^C` }]);
+      setInput('');
+    }
   }
 
-  function inspectFile(p: string) {
+  async function inspectFile(p: string) {
+    if (isSsh && activeNode) {
+      try {
+        const res = await readVmFile(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, p);
+        setEditor({ path: p, content: res.exists ? res.content : '(file not found on VM)', readOnly: true });
+      } catch (e) {
+        setEditor({ path: p, content: `(error reading from VM: ${e instanceof Error ? e.message : String(e)})`, readOnly: true });
+      }
+      return;
+    }
     const f = getFile(vmRef.current, resolvePath(vmRef.current, p, ctxRef.current.cwd));
     setEditor({ path: p, content: f?.content ?? '(file not found)', readOnly: true });
   }
 
+  const activeStatus = activeNode ? nodeOnline[activeNode.id] : undefined;
+  const statusColor = !isSsh ? '#58cc02' : activeStatus === 'ok' ? '#58cc02' : activeStatus === 'checking' ? '#ffc800' : '#ff4b4b';
+
   return (
     <div className="h-full flex flex-col term-surface overflow-hidden">
       {/* toolbar */}
-      <div className="flex items-center gap-2 px-3 py-1.5 term-chrome border-b text-xs shrink-0">
-        <SquareTerminal size={14} className="text-[#58cc02] shrink-0" />
-        <span className="font-mono text-[#718d9b] truncate">rhel10-sim — {ctxRef.current.user}@{vmRef.current.hostname}</span>
+      <div className="flex items-center gap-2 px-3 py-1.5 term-chrome border-b text-xs shrink-0 flex-wrap">
+        {isSsh ? <Server size={14} style={{ color: statusColor }} className="shrink-0" /> : <SquareTerminal size={14} className="text-[#58cc02] shrink-0" />}
+
+        {isSsh ? (
+          <div className="flex items-center gap-1 flex-wrap">
+            {vmCfg.vmNodes.map(n => {
+              const active = n.id === activeNode?.id;
+              const st = nodeOnline[n.id];
+              const dot = st === 'ok' ? '#58cc02' : st === 'checking' ? '#ffc800' : '#718d9b';
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => vmCfg.setActiveNodeId(n.id)}
+                  title={`Switch to ${n.label} (ssh ${n.sshTarget})`}
+                  className={`flex items-center gap-1.5 font-mono text-[11px] px-2 py-0.5 rounded-full border transition-colors ${
+                    active
+                      ? 'border-[#58cc02] bg-[#58cc02]/15 text-white font-bold'
+                      : 'border-[#2b434e] text-[#a9bcc7] hover:text-white'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: dot }} />
+                  <span>{n.label}</span>
+                  <span className="text-[#718d9b] hidden sm:inline">({n.sshTarget})</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="font-mono text-[#718d9b] truncate">rhel10-sim — {ctxRef.current.user}@{vmRef.current.hostname}</span>
+        )}
+
         <div className="flex-1" />
+
+        {isSsh && provisionOps.length > 0 && (
+          <button
+            type="button"
+            disabled={staging}
+            onClick={() => void stagePrerequisitesOnVm()}
+            className="flex items-center gap-1 px-2 py-1 rounded-full border border-[#ffc800]/60 text-[#ffc800] hover:bg-[#ffc800]/10 shrink-0 disabled:opacity-40"
+            title="Create this task's prerequisite test files/users on the active VM"
+          >
+            <Wrench size={12} /> {staging ? 'staging…' : 'stage lab'}
+          </button>
+        )}
+
         {!!(configFiles?.length) && (
           <div className="flex items-center gap-1 shrink-0">
             <FileCode2 size={12} className="text-[#1cb0f6]" />
             {configFiles.map(f => (
-              <button key={f.path} onClick={() => inspectFile(f.path)}
+              <button key={f.path} onClick={() => void inspectFile(f.path)}
                 className="font-mono text-[12px] px-1.5 py-0.5 rounded border border-[#2b434e] text-[#a9bcc7] hover:text-white truncate max-w-[11rem]"
                 title={`Inspect ${f.path}`}>
                 {f.path.split('/').pop()}
@@ -339,38 +685,90 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
           </button>
         )}
         <button
+          onClick={() => vmCfg.openVmSettings()}
+          className="flex items-center gap-1 px-2 py-1 rounded-full border border-[#2b434e] text-[#a9bcc7] hover:text-white shrink-0"
+          title="VM / SSH Connection Settings"
+        >
+          <SettingsIcon size={12} /> {isSsh ? 'VMs' : 'use VM'}
+        </button>
+        <button
           onClick={() => {
+            if (isSsh && activeNode) {
+              void resetVmSession(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, sessionIdRef.current, activeNode);
+              setSshLinesByNode(prev => ({
+                ...prev,
+                [activeNode.id]: [{ kind: 'sys', text: `(fresh SSH session on ${activeNode.label} · ${activeNode.sshTarget})` }],
+              }));
+              setEditor(null);
+              return;
+            }
             if (persistNamespace) clearLabPersist(persistNamespace);
             cancelPersist();
             const v = buildVm(); vmRef.current = v; setVm(v); ctxRef.current = emptyCtx('root'); setLines([{ kind: 'sys', text: '(fresh terminal state)' }]); setEditor(null);
           }}
           className="flex items-center gap-1 px-2 py-1 rounded-full border border-[#2b434e] text-[#a9bcc7] hover:text-white shrink-0"
-          title="Reset lab state"
+          title={isSsh ? 'Reset SSH shell session' : 'Reset lab state'}
         >
           <RotateCcw size={12} /> reset
         </button>
       </div>
 
+      {/* Bridge offline banner when in SSH mode */}
+      {isSsh && bridgeOnline === false && (
+        <div className="flex items-center gap-2 flex-wrap px-3 py-2 bg-[#23171a] border-b border-[#ff4b4b]/40 text-xs text-[#f1f7fa] shrink-0">
+          <span className="font-bold text-[#ff6b6b]">SSH Bridge offline</span>
+          <span className="text-[#a9bcc7]">Run locally:</span>
+          <code className="font-mono px-2 py-0.5 rounded bg-[#0d171c] text-[#58cc02] border border-[#2b434e]">node vm-bridge.mjs</code>
+          <a
+            href={getBridgeScriptUrl()}
+            download="vm-bridge.mjs"
+            className="flex items-center gap-1 px-2 py-0.5 rounded border border-[#58cc02]/60 text-[#58cc02] hover:bg-[#58cc02]/10"
+            title="Download standalone vm-bridge.mjs"
+          >
+            <Download size={11} /> download
+          </a>
+          {bridgeErr && <span className="text-[#718d9b] truncate max-w-[180px]">({bridgeErr})</span>}
+          <div className="flex-1" />
+          <button
+            type="button"
+            onClick={() => void probeBridgeAndNode(activeNode)}
+            className="flex items-center gap-1 px-2 py-0.5 rounded border border-[#1cb0f6]/60 text-[#1cb0f6] hover:bg-[#1cb0f6]/10"
+          >
+            <RefreshCw size={11} /> Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => vmCfg.setExecutionMode('sim')}
+            className="px-2 py-0.5 rounded border border-[#2b434e] text-[#a9bcc7] hover:text-white"
+          >
+            Switch to Web Sim
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 flex min-h-0">
         {/* terminal */}
         <div className={`flex-1 flex flex-col min-w-0 ${vimPath ? 'hidden sm:flex' : ''}`}>
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 font-mono text-[13px] leading-relaxed cursor-text" onClick={() => !vimPath && inputRef.current?.focus()}>
-            {lines.map((l, i) => (
+            {displayedLines.map((l, i) => (
               <div key={i} className={
-                l.kind === 'in' ? 'text-[#e6f4f9]' :
-                l.kind === 'err' ? 'text-[#ff4b4b]' :
-                l.kind === 'sys' ? 'text-[#ce82ff]' : 'text-[#7fa3b0]'
+                l.kind === 'in' ? 'text-[#e6f4f9] whitespace-pre-wrap break-words' :
+                l.kind === 'err' ? 'text-[#ff4b4b] whitespace-pre-wrap break-words' :
+                l.kind === 'sys' ? 'text-[#ce82ff] whitespace-pre-wrap break-words' : 'text-[#7fa3b0] whitespace-pre-wrap break-words'
               }>{l.text}</div>
             ))}
             {/* live input line */}
             <div className="flex items-baseline">
-              <span className="text-[#ff3b30] font-bold shrink-0" style={{ textShadow: '0 0 8px rgba(238,0,0,0.5)' }}>{prompt}</span>
+              <span className="text-[#ff3b30] font-bold shrink-0" style={{ textShadow: '0 0 8px rgba(238,0,0,0.5)' }}>
+                {sshRunning ? `${prompt}[running…] ` : prompt}
+              </span>
               <input
                 ref={inputRef}
                 autoFocus
                 value={input}
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
+                placeholder={sshRunning ? 'Ctrl+C to interrupt…' : undefined}
                 className="flex-1 bg-transparent outline-none text-[#e6f4f9] font-mono"
                 style={{ caretColor: '#58cc02' }}
                 spellCheck={false}
@@ -393,7 +791,7 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
                 key={vimPath + (vimReadOnly ? ':ro' : '')}
                 path={vimPath}
                 initialContent={vimContent}
-                onWrite={onVimWrite}
+                onWrite={(p, c) => void onVimWrite(p, c)}
                 onClose={onVimClose}
                 readOnly={vimReadOnly}
               />

@@ -15,6 +15,7 @@ import type { RhelVM } from '../engine/virtualSystem';
 import type { ModuleProgress } from '../store';
 import { RNG } from '../engine/rng';
 import { clearLabPersist } from './TerminalLab';
+import { extractTaskPaths } from '../engine/vmAdapter';
 import { generateDayQuiz } from '../data/curriculum';
 import SlideViewer from './SlideViewer';
 import ExampleViewer from './ExampleViewer';
@@ -67,6 +68,7 @@ export default function DayWorkspace({
   const [labIdx, setLabIdx] = useState(0);
   const [hintLevel, setHintLevel] = useState(0);
   const [labFeedback, setLabFeedback] = useState<LabFeedback | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [vmSnap, setVmSnap] = useState<RhelVM | null>(null);
   const labRef = useRef<TerminalLabHandle>(null);
 
@@ -127,25 +129,35 @@ export default function DayWorkspace({
     onStageDone(moduleId, st);
   }
 
-  function verifyLab() {
-    if (!lab) return;
-    const vm = labRef.current?.getVm();
-    if (!vm) return;
-    setVmSnap(vm);
-    const r = lab.check(vm);
-    if (r.functionOk && r.persistOk) {
-      sfxChime();
-      setLabFeedback({ kind: 'pass', messages: r.messages, at: Date.now() });
-      if (!mp.labs.includes(lab.id)) {
-        setXpSession(x => x + 25);
-        onLabSolved(mod.id, lab.id, hintLevel);
+  async function verifyLab() {
+    if (!lab || verifying) return;
+    const handle = labRef.current;
+    if (!handle) return;
+    setVerifying(true);
+    try {
+      const extraPaths = extractTaskPaths(lab.setup, lab.configFiles, [lab.prompt, lab.solution]);
+      const vm = await handle.inspectVmForGrade(extraPaths);
+      setVmSnap(vm);
+      const r = lab.check(vm);
+      if (r.functionOk && r.persistOk) {
+        sfxChime();
+        setLabFeedback({ kind: 'pass', messages: r.messages, at: Date.now() });
+        if (!mp.labs.includes(lab.id)) {
+          setXpSession(x => x + 25);
+          onLabSolved(mod.id, lab.id, hintLevel);
+        }
+      } else if (r.functionOk && !r.persistOk) {
+        sfxBuzz();
+        setLabFeedback({ kind: 'persist', messages: r.messages, at: Date.now() });
+      } else {
+        sfxBuzz();
+        setLabFeedback({ kind: 'fail', messages: r.messages, at: Date.now() });
       }
-    } else if (r.functionOk && !r.persistOk) {
+    } catch (e) {
       sfxBuzz();
-      setLabFeedback({ kind: 'persist', messages: r.messages, at: Date.now() });
-    } else {
-      sfxBuzz();
-      setLabFeedback({ kind: 'fail', messages: r.messages, at: Date.now() });
+      setLabFeedback({ kind: 'fail', messages: [`VM inspect error: ${e instanceof Error ? e.message : String(e)}`], at: Date.now() });
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -387,7 +399,7 @@ export default function DayWorkspace({
                   >
                     <RotateCcw size={13} /> Reset & Re-solve Task
                   </Btn3D>
-                  <Btn3D variant="green" onClick={verifyLab}>Verify Solution</Btn3D>
+                  <Btn3D variant="green" disabled={verifying} onClick={() => void verifyLab()}>{verifying ? 'Inspecting VM…' : 'Verify Solution'}</Btn3D>
                 </div>
               </Card3D>
 
@@ -539,8 +551,8 @@ export default function DayWorkspace({
                 </Btn3D>
               )}
               {stage === 'labs' && (
-                <Btn3D variant="green" size="md" onClick={verifyLab}>
-                  Check Solution
+                <Btn3D variant="green" size="md" disabled={verifying} onClick={() => void verifyLab()}>
+                  {verifying ? 'Inspecting VM…' : 'Check Solution'}
                 </Btn3D>
               )}
               {stage === 'quiz' && (

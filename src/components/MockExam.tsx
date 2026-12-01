@@ -5,8 +5,10 @@ import confetti from 'canvas-confetti';
 import { Timer, Flag, Trophy, ArrowLeft, RefreshCw, BookOpen, Zap } from 'lucide-react';
 import TerminalLab, { type TerminalLabHandle } from './TerminalLab';
 import ManPageDrawer from './ManPageDrawer';
-import { gradeQuiz } from '../engine/quizGenerator';
+import { gradeQuiz, gradeQuizWithSnapshots } from '../engine/quizGenerator';
 import { simulateReboot, cloneVM } from '../engine/virtualSystem';
+import { extractTaskPaths } from '../engine/vmAdapter';
+import { useVmSettings } from '../context/VmContext';
 import type { Day, QuizTask, QuizReport } from '../types';
 import { RNG } from '../engine/rng';
 import { generateDayQuiz } from '../data/curriculum';
@@ -87,6 +89,7 @@ function GradeBadge({ tone, children }: { tone: 'green' | 'amber' | 'red'; child
 }
 
 export default function MockExam({ day, onBack }: { day: Day; onBack: () => void }) {
+  const vmCfg = useVmSettings();
   const [tasks, setTasks] = useState<QuizTask[] | null>(null);
   const [idx, setIdx] = useState(0);
   const [flagged, setFlagged] = useState<Record<string, boolean>>({});
@@ -157,10 +160,31 @@ export default function MockExam({ day, onBack }: { day: Day; onBack: () => void
   const dispS = totalSec % 60;
   const clock = `${dispH}:${String(dispM).padStart(2, '0')}:${String(dispS).padStart(2, '0')}`;
 
-  function submit() {
+  async function submit() {
     if (rebootLines) return;
-    const current = labRef.current?.getVm();
-    if (!current) return;
+    const handle = labRef.current;
+    if (!handle || !tasks) return;
+
+    if (vmCfg.executionMode === 'ssh') {
+      const extraPaths = [...new Set(tasks.flatMap(t => extractTaskPaths(t.setup, t.configFiles, [t.prompt, t.solution])))];
+      const pushLine = (text: string, tone: RebootTone = 'sys') =>
+        setRebootLines(prev => [...(prev ?? []), { text, tone }]);
+      setRebootLines([{ text: `🔴 EX200 live VM exam grading (${vmCfg.activeNodeId})…`, tone: 'sys' }]);
+      try {
+        const { pre, post } = await handle.rebootForGrade(extraPaths, msg => pushLine(msg, 'sys'));
+        pushLine('Inspection complete — grading full exam.', 'ok');
+        window.setTimeout(() => {
+          setRebootLines(null);
+          setReport(gradeQuizWithSnapshots(tasks, pre, post, false));
+        }, 650);
+      } catch (e) {
+        pushLine(`Error: ${e instanceof Error ? e.message : String(e)}`, 'err');
+        window.setTimeout(() => setRebootLines(null), 2200);
+      }
+      return;
+    }
+
+    const current = handle.getVm();
     const post = cloneVM(current);
     const rep = simulateReboot(post);
     const lines: RebootLine[] = [
@@ -176,7 +200,7 @@ export default function MockExam({ day, onBack }: { day: Day; onBack: () => void
     setRebootLines(lines);
     window.setTimeout(() => {
       setRebootLines(null);
-      setReport(gradeQuiz(tasks!, current, false));
+      setReport(gradeQuiz(tasks, current, false));
     }, 1800);
   }
 
@@ -208,7 +232,7 @@ export default function MockExam({ day, onBack }: { day: Day; onBack: () => void
         <Btn3D variant="slate" size="sm" onClick={() => { sfxClick(); setShowMan(true); }}>
           <BookOpen size={13} /> man pages (offline)
         </Btn3D>
-        <Btn3D variant="crimson" size="md" onClick={submit} disabled={rebootLines !== null}>
+        <Btn3D variant="crimson" size="md" onClick={() => void submit()} disabled={rebootLines !== null}>
           <RefreshCw size={15} className={rebootLines ? 'animate-spin' : ''} /> Reboot &amp; Grade Full Exam
         </Btn3D>
       </div>

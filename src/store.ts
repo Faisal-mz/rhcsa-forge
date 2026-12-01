@@ -3,9 +3,33 @@ import type { QuizReport } from './types';
 
 export interface ModuleProgress { slides: boolean; examples: boolean; labs: string[]; warmups?: boolean; }
 export interface DayProgress { modules: Record<string, ModuleProgress>; quizBest: number; quizAttempts: number; completed: boolean; }
+export type ExecutionMode = 'sim' | 'ssh';
+export interface VmNodeConfig {
+  id: string;
+  label: string;
+  sshTarget: string;
+  port?: string;
+  identityFile?: string;
+  extraArgs?: string;
+  useSudo?: boolean;
+}
+
 export interface Settings {
   strictMode: boolean; unlockAll: boolean; openRouterKey: string; openRouterModel: string; instructorMode: boolean;
   sound: boolean; theme: 'dark' | 'light';
+  executionMode: ExecutionMode;
+  vmBridgeUrl: string;
+  vmBridgeToken: string;
+  vmNodes: VmNodeConfig[];
+  activeNodeId: string;
+  realRebootOnGrade: boolean;
+}
+
+export function defaultVmNodes(): VmNodeConfig[] {
+  return [
+    { id: 'node1', label: 'node1', sshTarget: 'labA', port: '', identityFile: '', extraArgs: '', useSudo: false },
+    { id: 'node2', label: 'node2', sshTarget: 'labB', port: '', identityFile: '', extraArgs: '', useSudo: false },
+  ];
 }
 export interface Stats {
   questDate: string;          // yyyy-mm-dd the counters belong to
@@ -34,12 +58,31 @@ export function defaultProgress(): Progress {
     settings: {
       strictMode: false, unlockAll: false, openRouterKey: '', openRouterModel: 'anthropic/claude-3.5-haiku', instructorMode: false,
       sound: true, theme: 'dark',
+      executionMode: 'sim',
+      vmBridgeUrl: 'http://127.0.0.1:8787',
+      vmBridgeToken: '',
+      vmNodes: defaultVmNodes(),
+      activeNodeId: 'node1',
+      realRebootOnGrade: false,
     },
     domainScores: {},
     xp: 0,
     stats: { questDate: today(), quizzesPassedToday: 0, labsSolvedToday: 0, zeroHintLabsToday: 0 },
     updatedAt: Date.now(),
   };
+}
+
+/** normalize settings so legacy exports/localStorage get valid VM node defaults */
+function normalizeSettings(partial?: Partial<Settings>): Settings {
+  const def = defaultProgress().settings;
+  const merged = { ...def, ...(partial ?? {}) };
+  if (!Array.isArray(merged.vmNodes) || merged.vmNodes.length === 0) {
+    merged.vmNodes = defaultVmNodes();
+  }
+  if (!merged.vmNodes.some(n => n.id === merged.activeNodeId)) {
+    merged.activeNodeId = merged.vmNodes[0].id;
+  }
+  return merged;
 }
 
 /** reset daily quest counters when the calendar day rolls over */
@@ -56,7 +99,7 @@ export function loadProgress(): Progress {
     const raw = localStorage.getItem(KEY);
     if (!raw) return defaultProgress();
     const p = JSON.parse(raw) as Progress;
-    return rollDailyStats({ ...defaultProgress(), ...p, settings: { ...defaultProgress().settings, ...(p.settings ?? {}) }, stats: { ...defaultProgress().stats, ...(p.stats ?? {}) } });
+    return rollDailyStats({ ...defaultProgress(), ...p, settings: normalizeSettings(p.settings), stats: { ...defaultProgress().stats, ...(p.stats ?? {}) } });
   } catch { return defaultProgress(); }
 }
 
@@ -75,7 +118,7 @@ export function importProgress(json: string): Progress | null {
     if (data.app !== 'rhcsa-forge') return null;
     return rollDailyStats({
       ...defaultProgress(), ...data,
-      settings: { ...defaultProgress().settings, ...(data.settings ?? {}) },
+      settings: normalizeSettings(data.settings),
       stats: { ...defaultProgress().stats, ...(data.stats ?? {}) },
     });
   } catch { return null; }

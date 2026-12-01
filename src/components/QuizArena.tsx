@@ -7,8 +7,10 @@ import {
   Check, X as XIcon, ChevronLeft, ChevronRight, History, AlertTriangle, Zap,
 } from 'lucide-react';
 import TerminalLab, { type TerminalLabHandle } from './TerminalLab';
-import { gradeQuiz } from '../engine/quizGenerator';
+import { gradeQuiz, gradeQuizWithSnapshots } from '../engine/quizGenerator';
 import { simulateReboot, cloneVM } from '../engine/virtualSystem';
+import { extractTaskPaths } from '../engine/vmAdapter';
+import { useVmSettings } from '../context/VmContext';
 import type { QuizTask, QuizReport, TaskGrade } from '../types';
 import { Btn3D, Card3D } from './ui';
 import RichText from './RichText';
@@ -200,6 +202,7 @@ export default function QuizArena({
   tasks, strict, onGraded, onRetry, report, onOpenMan, passThreshold, title, attemptKey,
 }: Props) {
   const aKey = attemptKey ?? 'quiz';
+  const vmCfg = useVmSettings();
   const [idx, setIdx] = useState(0);
   const [flagged, setFlagged] = useState<Record<string, boolean>>({});
   const [hints, setHints] = useState<Record<string, number>>({});
@@ -282,10 +285,31 @@ export default function QuizArena({
     }
   }
 
-  function doSubmit() {
+  async function doSubmit() {
     if (rebootLines) return;
-    const current = labRef.current?.getVm();
-    if (!current) return;
+    const handle = labRef.current;
+    if (!handle) return;
+
+    if (vmCfg.executionMode === 'ssh') {
+      const extraPaths = [...new Set(tasks.flatMap(t => extractTaskPaths(t.setup, t.configFiles, [t.prompt, t.solution])))];
+      const pushLine = (text: string, tone: RebootTone = 'sys') =>
+        setRebootLines(prev => [...(prev ?? []), { text, tone }]);
+      setRebootLines([{ text: `🔴 Live VM grading started (${vmCfg.activeNodeId})…`, tone: 'sys' }]);
+      try {
+        const { pre, post } = await handle.rebootForGrade(extraPaths, msg => pushLine(msg, 'sys'));
+        pushLine('Inspection complete — grading all tasks.', 'ok');
+        window.setTimeout(() => {
+          setRebootLines(null);
+          onGraded(gradeQuizWithSnapshots(tasks, pre, post, strict));
+        }, 650);
+      } catch (e) {
+        pushLine(`Error: ${e instanceof Error ? e.message : String(e)}`, 'err');
+        window.setTimeout(() => setRebootLines(null), 2200);
+      }
+      return;
+    }
+
+    const current = handle.getVm();
     const post = cloneVM(current);
     const rep = simulateReboot(post);
     const lines: RebootLine[] = [

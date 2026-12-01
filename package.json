@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/smoke.ts && tsx tests/integration.ts && tsx tests/e2e.ts && tsx tests/vim.ts",
+    "test": "tsx tests/smoke.ts && tsx tests/engine-nav.ts && tsx tests/integration.ts && tsx tests/e2e.ts && tsx tests/vim.ts",
     "preview": "vite preview"
   },
   "dependencies": {

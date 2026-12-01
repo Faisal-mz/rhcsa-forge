@@ -117,7 +117,7 @@ export function freshVM(rng: RNG): RhelVM {
   const files: Record<string, VFile> = {};
   const mk = (path: string, f: Partial<VFile>) => { files[path] = { type: 'file', owner: 'root', group: 'root', mode: 0o644, ...f }; };
   const mkdir = (path: string) => { files[path] = { type: 'dir', owner: 'root', group: 'root', mode: 0o755 }; };
-  ['', 'etc', 'etc/systemd', 'etc/selinux', 'etc/NetworkManager', 'etc/NetworkManager/system-connections',
+  ['', 'etc', 'etc/systemd', 'etc/systemd/system', 'etc/systemd/system/multi-user.target.wants', 'etc/selinux', 'etc/NetworkManager', 'etc/NetworkManager/system-connections',
     'etc/yum.repos.d', 'etc/sudoers.d', 'etc/auto.master.d', 'etc/cron.d', 'var', 'var/log', 'home', 'root',
     'tmp', 'usr', 'usr/share', 'dev', 'mnt', 'srv', 'opt', 'etc/ssh', 'etc/chrony.conf'].forEach(p => {
     if (p.endsWith('.conf')) return;

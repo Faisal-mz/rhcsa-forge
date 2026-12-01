@@ -27,7 +27,14 @@ const WELCOME: TerminalLine[] = [
   { kind: 'sys', text: 'Kernel 6.12.0-0.el10.x86_64 on x86_64 — type help for built-ins' },
 ];
 
-const PROMPT_W = (user: string, cwd: string) => `[${user}@node1 ${cwd === '/' ? '~' : cwd.replace('/root', '~').split('/').pop()}]# `;
+const PROMPT_W = (user: string, cwd: string) => {
+  let short = cwd;
+  if (cwd === '/root') short = '~';
+  else if (cwd.startsWith('/root/')) short = '~' + cwd.slice('/root'.length);
+  else if (cwd === '/') short = '/';
+  else short = cwd.split('/').pop() || '/';
+  return `[${user}@node1 ${short}]# `;
+};
 
 const COMMON_CMDS = [
   'systemctl', 'journalctl', 'firewall-cmd', 'dnf', 'rpm', 'nmcli', 'hostnamectl', 'timedatectl',

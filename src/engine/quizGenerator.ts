@@ -6,19 +6,17 @@ import type { RhelVM } from './virtualSystem';
 import { cloneVM, simulateReboot } from './virtualSystem';
 import { RNG } from './rng';
 
-export function gradeQuiz(tasks: QuizTask[], vm: RhelVM, strict = false): QuizReport {
+export function gradeQuizWithSnapshots(tasks: QuizTask[], preVm: RhelVM, postVm: RhelVM, strict = false): QuizReport {
   const grades: TaskGrade[] = [];
   for (const t of tasks) {
-    const pre = cloneVM(vm);
-    const post = cloneVM(vm);
-    const report = simulateReboot(post);
+    const pre = cloneVM(preVm);
+    const post = cloneVM(postVm);
     let res: CheckResult;
     try {
       res = t.check(pre, post);
     } catch (e) {
       res = { functionOk: false, persistOk: false, messages: [`grader error: ${(e as Error).message}`] };
     }
-    void report;
     const earned = res.functionOk && res.persistOk ? t.points : 0;
     grades.push({ taskId: t.id, title: t.title, points: t.points, earned, functionOk: res.functionOk, persistOk: res.persistOk, messages: res.messages });
   }
@@ -26,6 +24,13 @@ export function gradeQuiz(tasks: QuizTask[], vm: RhelVM, strict = false): QuizRe
   const earned = grades.reduce((n, g) => n + g.earned, 0);
   const percent = total ? Math.round((earned / total) * 100) : 0;
   return { total, earned, percent, passed: strict ? percent === 100 : percent >= 90, grades };
+}
+
+export function gradeQuiz(tasks: QuizTask[], vm: RhelVM, strict = false): QuizReport {
+  const post = cloneVM(vm);
+  const report = simulateReboot(post);
+  void report;
+  return gradeQuizWithSnapshots(tasks, vm, post, strict);
 }
 
 // Spiral review: mix ~80% current day tasks with ~20% review tasks

@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/smoke.ts && tsx tests/integration.ts && tsx tests/e2e.ts && tsx tests/vim.ts",
-    "preview": "vite preview"
+    "test": "tsx tests/smoke.ts && tsx tests/integration.ts && tsx tests/e2e.ts && tsx tests/vim.ts && tsx tests/vm-bridge.ts",
+    "preview": "vite preview",
+    "vm-bridge": "node server/vm-bridge.mjs"
   },
   "dependencies": {
     "@codemirror/state": "^6.7.6",

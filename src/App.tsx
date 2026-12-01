@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Flame, Zap, Sun, Moon, Volume2, VolumeX, BookOpen, Settings as SettingsIcon } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Flame, Zap, Sun, Moon, Volume2, VolumeX, BookOpen, Settings as SettingsIcon, Server } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import DayWorkspace from './components/DayWorkspace';
 import DrillTrainer from './components/DrillTrainer';
 import MockExam from './components/MockExam';
 import ManPageDrawer from './components/ManPageDrawer';
 import SettingsModal from './components/SettingsModal';
+import { VmContext } from './context/VmContext';
 import { loadProgress, saveProgress, moduleProgress, dayProgress, streakCount, defaultProgress } from './store';
 import type { Progress, DayProgress } from './store';
 import { DAYS } from './data/curriculum';
@@ -140,16 +141,49 @@ export default function App() {
   const streak = streakCount(progress);
   const sound = progress.settings.sound;
   const theme = progress.settings.theme;
+  const activeNode = progress.settings.vmNodes.find(n => n.id === progress.settings.activeNodeId) ?? progress.settings.vmNodes[0];
+
+  const vmCtxValue = useMemo(() => ({
+    executionMode: progress.settings.executionMode,
+    vmBridgeUrl: progress.settings.vmBridgeUrl,
+    vmBridgeToken: progress.settings.vmBridgeToken,
+    vmNodes: progress.settings.vmNodes,
+    activeNodeId: progress.settings.activeNodeId,
+    realRebootOnGrade: progress.settings.realRebootOnGrade,
+    setExecutionMode: (mode: 'sim' | 'ssh') => setProgress(p => ({ ...p, settings: { ...p.settings, executionMode: mode } })),
+    setActiveNodeId: (nodeId: string) => setProgress(p => ({ ...p, settings: { ...p.settings, activeNodeId: nodeId } })),
+    openVmSettings: () => setSettingsOpen(true),
+  }), [
+    progress.settings.executionMode,
+    progress.settings.vmBridgeUrl,
+    progress.settings.vmBridgeToken,
+    progress.settings.vmNodes,
+    progress.settings.activeNodeId,
+    progress.settings.realRebootOnGrade,
+  ]);
 
   return (
-    <div className="h-screen flex flex-col bg-surface text-text-hi font-display">
-      <header className="flex items-center gap-2 sm:gap-3 px-3 sm:px-5 py-2.5 border-b-2 border-stroke bg-surface-raised shrink-0 min-w-0">
-        <button onClick={() => { sfxClick(); setView({ t: 'dashboard' }); }} className="flex items-center gap-2 shrink-0 group">
-          <div className="w-8 h-8 rounded-xl grid place-items-center text-white text-xs font-black shadow-[0_3px_0_#b80000] group-active:translate-y-[3px] group-active:shadow-none transition-transform"
-            style={{ background: 'var(--color-crimson)' }}>RH</div>
-          <span className="font-black tracking-tight text-base sm:text-lg text-text-hi hidden xs:block sm:block">RHCSA <span style={{ color: 'var(--color-crimson-bright)' }}>Forge</span></span>
-        </button>
-        <span className="hidden lg:inline pill shrink-0">EX200 · RHEL 10 · offline simulator</span>
+    <VmContext.Provider value={vmCtxValue}>
+      <div className="h-screen flex flex-col bg-surface text-text-hi font-display">
+        <header className="flex items-center gap-2 sm:gap-3 px-3 sm:px-5 py-2.5 border-b-2 border-stroke bg-surface-raised shrink-0 min-w-0">
+          <button onClick={() => { sfxClick(); setView({ t: 'dashboard' }); }} className="flex items-center gap-2 shrink-0 group">
+            <div className="w-8 h-8 rounded-xl grid place-items-center text-white text-xs font-black shadow-[0_3px_0_#b80000] group-active:translate-y-[3px] group-active:shadow-none transition-transform"
+              style={{ background: 'var(--color-crimson)' }}>RH</div>
+            <span className="font-black tracking-tight text-base sm:text-lg text-text-hi hidden xs:block sm:block">RHCSA <span style={{ color: 'var(--color-crimson-bright)' }}>Forge</span></span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="hidden lg:inline-flex pill shrink-0 items-center gap-1.5 cursor-pointer hover:border-[#1cb0f6] transition-colors"
+            style={progress.settings.executionMode === 'ssh' ? { borderColor: '#58cc02', color: '#58cc02' } : undefined}
+            title="Switch between Web Simulator and Live SSH VMs"
+          >
+            {progress.settings.executionMode === 'ssh' ? (
+              <><Server size={12} /> LIVE VM · {activeNode?.label} ({activeNode?.sshTarget})</>
+            ) : (
+              'EX200 · RHEL 10 · offline simulator'
+            )}
+          </button>
         <div className="flex-1 min-w-2" />
         {/* streak + xp */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -186,5 +220,6 @@ export default function App() {
       {manOpen && <ManPageDrawer initialCmd={manCmd} onClose={() => setManOpen(false)} />}
       {settingsOpen && <SettingsModal progress={progress} onChange={setProgress} onClose={() => setSettingsOpen(false)} />}
     </div>
+    </VmContext.Provider>
   );
 }

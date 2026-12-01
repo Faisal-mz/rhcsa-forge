@@ -1124,16 +1124,26 @@ export async function handleBridgeRequest(req, res) {
       const node = body.node;
 
       if (url.pathname === '/api/test') {
-        const resSsh = await runSshOnce(
-          node,
-          'printf "%s\\n%s\\n%s\\n%s\\n" "$(hostname -f 2>/dev/null || hostname)" "$(whoami)" "$(cat /etc/redhat-release 2>/dev/null || uname -sr)" "$(uname -r)"',
-          { timeoutMs: 12000 },
-        );
+        const probeCmd = 'printf "%s\\n%s\\n%s\\n%s\\n" "$(hostname -f 2>/dev/null || hostname)" "$(whoami)" "$(cat /etc/redhat-release 2>/dev/null || uname -sr)" "$(uname -r)"';
+        let resSsh = await runSshOnce(node, probeCmd, { timeoutMs: 12000 });
+        let suggestedJumpViaExec = false;
+
+        // If ProxyJump failed and a jumpHost is set, automatically try chained SSH (jump host's own keys)
+        if (resSsh.code !== 0 && node?.jumpHost && String(node.jumpHost).trim() && !node.jumpViaExec) {
+          const chainedRes = await runSshOnce({ ...node, jumpViaExec: true }, probeCmd, { timeoutMs: 12000 }).catch(() => null);
+          if (chainedRes && chainedRes.code === 0) {
+            resSsh = chainedRes;
+            suggestedJumpViaExec = true;
+          }
+        }
+
         if (resSsh.code !== 0) {
-          return sendJson(res, 200, { ok: false, error: resSsh.stderr.trim() || `SSH exited with code ${resSsh.code}` });
+          const errText = resSsh.stderr.trim() || `SSH exited with code ${resSsh.code}`;
+          const needsPassword = /permission denied|authentication failed|password/i.test(errText);
+          return sendJson(res, 200, { ok: false, needsPassword, error: errText });
         }
         const [hostname = '', user = '', osName = '', kernel = ''] = resSsh.stdout.trim().split('\n');
-        return sendJson(res, 200, { ok: true, hostname, user, os: osName, kernel });
+        return sendJson(res, 200, { ok: true, hostname, user, os: osName, kernel, suggestedJumpViaExec });
       }
 
       if (url.pathname === '/api/setup-key') {

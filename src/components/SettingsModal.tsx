@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   X, Download, Upload, KeyRound, Unlock, Server, Monitor, Plus, Trash2,
-  CheckCircle2, AlertCircle, RefreshCw, Copy, Key, FileText, ChevronDown,
+  CheckCircle2, AlertCircle, RefreshCw, Copy, Key, FileText, ChevronDown, Lock,
 } from 'lucide-react';
 import {
   defaultVmNodes,
@@ -40,20 +40,45 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
   const [activeNodeId, setActiveNodeId] = useState(progress.settings.activeNodeId);
   const [realRebootOnGrade, setRealRebootOnGrade] = useState(progress.settings.realRebootOnGrade);
 
+  // Shared Jump Host state (initialized from first node that has one)
+  const initialJump = progress.settings.vmNodes.find(n => n.jumpHost?.trim())?.jumpHost ?? '';
+  const [useJumpHost, setUseJumpHost] = useState(!!initialJump);
+  const [sharedJumpHost, setSharedJumpHost] = useState(initialJump);
+  const [jumpPassword, setJumpPassword] = useState(
+    Object.values(vmCfg.nodeJumpPasswords).find(Boolean) ?? '',
+  );
+  const [jumpPromptOpen, setJumpPromptOpen] = useState(false);
+  const [jumpStatus, setJumpStatus] = useState<(VmTestResult & { testing?: boolean; note?: string }) | null>(null);
+
   const [bridgeStatus, setBridgeStatus] = useState<BridgeHealth | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
-  const [nodeTests, setNodeTests] = useState<Record<string, VmTestResult & { testing?: boolean }>>({});
-  const [keySetupMsg, setKeySetupMsg] = useState<Record<string, { ok: boolean; text: string; busy?: boolean }>>({});
+  const [bridgeToolsOpen, setBridgeToolsOpen] = useState(false);
+
+  const [nodeTests, setNodeTests] = useState<Record<string, VmTestResult & { testing?: boolean; note?: string }>>({});
+  const [pwPromptOpen, setPwPromptOpen] = useState<Record<string, boolean>>({});
   const [advOpen, setAdvOpen] = useState<Record<string, boolean>>({});
   const [sshCfgMsg, setSshCfgMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState('');
   const bridgeCmds = getBridgeLaunchCommands();
 
+  function effectiveJump(): string {
+    return useJumpHost ? sharedJumpHost.trim() : '';
+  }
+
+  function applyJumpToNodes(nodes: VmNodeConfig[]): VmNodeConfig[] {
+    const jh = effectiveJump();
+    return nodes.map(n => ({ ...n, jumpHost: jh }));
+  }
+
   function save() {
-    const cleanNodes = vmNodes.filter(n => n.label.trim() || n.sshTarget.trim());
+    const cleanNodes = applyJumpToNodes(vmNodes).filter(n => n.label.trim() || n.sshTarget.trim());
     const finalNodes = cleanNodes.length ? cleanNodes : defaultVmNodes();
     const validActive = finalNodes.some(n => n.id === activeNodeId) ? activeNodeId : finalNodes[0].id;
+    // Propagate shared jump password in memory for all nodes
+    if (jumpPassword) {
+      for (const n of finalNodes) vmCfg.setNodeJumpPassword(n.id, jumpPassword);
+    }
     onChange({
       ...progress,
       settings: {
@@ -78,40 +103,100 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
     setCheckingBridge(false);
   }
 
-  function runtimeNode(node: VmNodeConfig) {
+  function runtimeNode(node: VmNodeConfig, overridePw?: string) {
     return {
       ...node,
-      password: vmCfg.nodePasswords[node.id] || '',
-      jumpPassword: vmCfg.nodeJumpPasswords[node.id] || '',
+      jumpHost: effectiveJump(),
+      password: overridePw !== undefined ? overridePw : (vmCfg.nodePasswords[node.id] || ''),
+      jumpPassword: jumpPassword || '',
     };
   }
 
-  async function runNodeTest(node: VmNodeConfig) {
-    setNodeTests(prev => ({ ...prev, [node.id]: { ok: false, testing: true } }));
-    const res = await testVmNode(vmBridgeUrl, vmBridgeToken, runtimeNode(node));
-    setNodeTests(prev => ({ ...prev, [node.id]: { ...res, testing: false } }));
+  /** Step 1: Connect to the shared Jump Host (asks for password inline if needed) */
+  async function connectJumpHost(installKey = false) {
+    const target = sharedJumpHost.trim();
+    if (!target) return;
+    setJumpStatus({ ok: false, testing: true });
+    const jumpNode = {
+      id: 'shared-jump',
+      label: 'jump',
+      sshTarget: target,
+      password: jumpPassword || '',
+    };
+    if (installKey && jumpPassword) {
+      const ks = await setupVmSshKey(vmBridgeUrl, vmBridgeToken, jumpNode);
+      if (!ks.ok) {
+        setJumpStatus({ ok: false, testing: false, error: ks.error || 'Key install failed' });
+        return;
+      }
+      const verify = await testVmNode(vmBridgeUrl, vmBridgeToken, { ...jumpNode, password: '' });
+      setJumpStatus({
+        ...verify,
+        testing: false,
+        note: ks.passwordless ? 'SSH key installed on Jump Host — no password needed next time!' : ks.note,
+      });
+      if (verify.ok) setJumpPromptOpen(false);
+      return;
+    }
+
+    const res = await testVmNode(vmBridgeUrl, vmBridgeToken, jumpNode);
+    setJumpStatus({ ...res, testing: false });
+    if (res.ok) {
+      setJumpPromptOpen(false);
+    } else if (res.needsPassword) {
+      setJumpPromptOpen(true);
+    }
   }
 
-  async function runKeySetup(node: VmNodeConfig) {
-    setKeySetupMsg(prev => ({ ...prev, [node.id]: { ok: false, text: 'Installing SSH key…', busy: true } }));
-    const res = await setupVmSshKey(vmBridgeUrl, vmBridgeToken, runtimeNode(node));
-    setKeySetupMsg(prev => ({
+  /** Step 2: Connect to a lab VM (auto-detects chained SSH, asks for password inline if needed) */
+  async function connectVmNode(node: VmNodeConfig, installKey = false) {
+    if (!node.sshTarget.trim()) return;
+    setNodeTests(prev => ({ ...prev, [node.id]: { ok: false, testing: true } }));
+    const rn = runtimeNode(node);
+
+    if (installKey && (rn.password || rn.jumpPassword)) {
+      const ks = await setupVmSshKey(vmBridgeUrl, vmBridgeToken, rn);
+      if (!ks.ok) {
+        setNodeTests(prev => ({ ...prev, [node.id]: { ok: false, testing: false, error: ks.error || 'SSH key setup failed' } }));
+        return;
+      }
+      const res = await testVmNode(vmBridgeUrl, vmBridgeToken, rn);
+      if (res.suggestedJumpViaExec) updateNode(node.id, { jumpViaExec: true });
+      setNodeTests(prev => ({
+        ...prev,
+        [node.id]: {
+          ...res,
+          testing: false,
+          note: ks.passwordless ? 'Connected & SSH key saved!' : ks.note,
+        },
+      }));
+      if (res.ok) setPwPromptOpen(prev => ({ ...prev, [node.id]: false }));
+      return;
+    }
+
+    const res = await testVmNode(vmBridgeUrl, vmBridgeToken, rn);
+    if (res.ok && res.suggestedJumpViaExec) {
+      updateNode(node.id, { jumpViaExec: true });
+    }
+    setNodeTests(prev => ({
       ...prev,
       [node.id]: {
-        ok: res.ok && !!res.passwordless,
-        text: res.ok ? (res.note || 'Key installed') : (res.error || 'Key install failed'),
-        busy: false,
+        ...res,
+        testing: false,
+        note: res.suggestedJumpViaExec ? 'Connected via Jump Host keys automatically!' : undefined,
       },
     }));
-    if (res.ok && res.passwordless) {
-      void runNodeTest(node);
+    if (res.ok) {
+      setPwPromptOpen(prev => ({ ...prev, [node.id]: false }));
+    } else if (res.needsPassword) {
+      setPwPromptOpen(prev => ({ ...prev, [node.id]: true }));
     }
   }
 
   async function writeSshConfigToDisk() {
     setSshCfgMsg('Writing ~/.ssh/config…');
-    const res = await saveManagedSshConfig(vmBridgeUrl, vmBridgeToken, vmNodes);
-    setSshCfgMsg(res.ok ? `✓ Saved managed Host blocks to ${res.path}` : `✗ ${res.error}`);
+    const res = await saveManagedSshConfig(vmBridgeUrl, vmBridgeToken, applyJumpToNodes(vmNodes));
+    setSshCfgMsg(res.ok ? `✓ Saved Host blocks to ${res.path}` : `✗ ${res.error}`);
   }
 
   function updateNode(id: string, patch: Partial<VmNodeConfig>) {
@@ -123,7 +208,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
     const id = `node${idx}-${Math.random().toString(36).slice(2, 5)}`;
     setVmNodes(prev => [
       ...prev,
-      { id, label: `node${idx}`, sshTarget: '', user: 'root', jumpHost: '', port: '', identityFile: '', extraArgs: '', useSudo: false },
+      { id, label: `node${idx}`, sshTarget: '', user: 'root', jumpHost: effectiveJump(), port: '', identityFile: '', extraArgs: '', useSudo: false },
     ]);
   }
 
@@ -203,17 +288,17 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                 <Server size={15} className="text-[#58cc02]" /> Live SSH VMs
               </div>
               <div className="text-xs text-text-low mt-1">
-                Connect directly by IP + optional Jump Host, or use <code className="font-mono">ssh labA</code> / <code className="font-mono">labB</code>.
+                Connect real VMs step-by-step: optional Jump Host first, then your VMs.
               </div>
             </button>
           </div>
 
           {executionMode === 'ssh' && (
-            <div className="rounded-xl border-2 border-stroke bg-surface-raised p-3.5 space-y-3.5">
-              {/* Bridge info */}
+            <div className="rounded-xl border-2 border-stroke bg-surface-raised p-3.5 space-y-4">
+              {/* STEP 1: Local Bridge */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-extrabold text-text-hi">1. Start Local SSH Bridge</span>
+                  <span className="text-xs font-extrabold text-text-hi">Step 1 · Local SSH Bridge</span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <a
                       href={bridgeCmds.scriptUrl}
@@ -225,64 +310,141 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                     </a>
                     <button
                       type="button"
-                      onClick={() => copyText('npm', 'npm run vm-bridge')}
-                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
-                      title="Copy repo command"
+                      onClick={() => setBridgeToolsOpen(o => !o)}
+                      className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
                     >
-                      <Copy size={11} /> {copiedCmd === 'npm' ? 'copied!' : 'npm run vm-bridge'}
+                      Bridge URL / Commands <ChevronDown size={11} className={`transition-transform ${bridgeToolsOpen ? 'rotate-180' : ''}`} />
                     </button>
                     <Btn3D variant="blue" size="sm" onClick={() => void runBridgeCheck()} disabled={checkingBridge}>
                       <RefreshCw size={12} className={checkingBridge ? 'animate-spin' : ''} /> Test Bridge
                     </Btn3D>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    value={vmBridgeUrl}
-                    onChange={e => setVmBridgeUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8787"
-                    className="in-code sm:col-span-2 px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                  />
-                  <input
-                    value={vmBridgeToken}
-                    onChange={e => setVmBridgeToken(e.target.value)}
-                    placeholder="optional token"
-                    className="in-code px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                  />
-                </div>
-                <div className="rounded-lg border border-stroke bg-surface p-2 space-y-1">
-                  <div className="text-[11px] text-text-low">No repo clone needed — run in any terminal with Node 18+:</div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => copyText('unix', bridgeCmds.unix)}
-                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
-                    >
-                      <Copy size={11} /> {copiedCmd === 'unix' ? 'copied!' : 'Copy macOS/Linux curl'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyText('ps', bridgeCmds.powershell)}
-                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
-                    >
-                      <Copy size={11} /> {copiedCmd === 'ps' ? 'copied!' : 'Copy Windows PowerShell'}
-                    </button>
+                {bridgeToolsOpen && (
+                  <div className="rounded-lg border border-stroke bg-surface p-2.5 space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        value={vmBridgeUrl}
+                        onChange={e => setVmBridgeUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:8787"
+                        className="in-code sm:col-span-2 px-2.5 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                      />
+                      <input
+                        value={vmBridgeToken}
+                        onChange={e => setVmBridgeToken(e.target.value)}
+                        placeholder="optional token"
+                        className="in-code px-2.5 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button type="button" onClick={() => copyText('npm', 'npm run vm-bridge')} className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi">
+                        <Copy size={11} /> {copiedCmd === 'npm' ? 'copied!' : 'npm run vm-bridge'}
+                      </button>
+                      <button type="button" onClick={() => copyText('unix', bridgeCmds.unix)} className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi">
+                        <Copy size={11} /> {copiedCmd === 'unix' ? 'copied!' : 'macOS/Linux curl'}
+                      </button>
+                      <button type="button" onClick={() => copyText('ps', bridgeCmds.powershell)} className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi">
+                        <Copy size={11} /> {copiedCmd === 'ps' ? 'copied!' : 'Windows PowerShell'}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
                 {bridgeStatus && (
                   <div className={`flex items-center gap-1.5 text-xs ${bridgeStatus.ok ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
                     {bridgeStatus.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
                     {bridgeStatus.ok
                       ? `Bridge online (${bridgeStatus.platform}, ssh: ${bridgeStatus.sshBin})`
-                      : `Bridge offline: ${bridgeStatus.error} — start with "npm run vm-bridge"`}
+                      : `Bridge offline — start it with "npm run vm-bridge" or download vm-bridge.mjs and run "node vm-bridge.mjs"`}
                   </div>
                 )}
               </div>
 
-              {/* VM Node list */}
+              {/* STEP 2: Optional Shared Jump Host */}
+              <div className="border-t border-stroke pt-3 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-extrabold text-text-hi cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useJumpHost}
+                    onChange={e => setUseJumpHost(e.target.checked)}
+                    className="w-4 h-4 accent-[#58cc02]"
+                  />
+                  Step 2 · Connect through a Jump Host / Bastion (optional — applies to all VMs below)
+                </label>
+
+                {useJumpHost && (
+                  <div className="rounded-xl border border-stroke bg-surface p-2.5 space-y-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <input
+                        value={sharedJumpHost}
+                        onChange={e => setSharedJumpHost(e.target.value)}
+                        placeholder="user@jump-ip (e.g. ananas@192.168.10.2)"
+                        className="in-code flex-1 min-w-[200px] px-2.5 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                      />
+                      <Btn3D
+                        variant="blue"
+                        size="sm"
+                        disabled={jumpStatus?.testing || !sharedJumpHost.trim()}
+                        onClick={() => void connectJumpHost(false)}
+                      >
+                        {jumpStatus?.testing ? 'Connecting…' : 'Connect Jump Host'}
+                      </Btn3D>
+                    </div>
+
+                    {jumpPromptOpen && (
+                      <div className="rounded-lg border border-[#ffc800]/60 bg-[#ffc800]/10 p-2.5 space-y-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#ffc800]">
+                          <Lock size={12} /> Password required for <code className="font-mono">{sharedJumpHost}</code>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <input
+                            type="password"
+                            autoFocus
+                            value={jumpPassword}
+                            onChange={e => setJumpPassword(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') void connectJumpHost(true); }}
+                            placeholder="Enter jump host password…"
+                            className="in-code flex-1 min-w-[160px] px-2.5 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                          />
+                          <button
+                            type="button"
+                            disabled={!jumpPassword || jumpStatus?.testing}
+                            onClick={() => void connectJumpHost(true)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#58cc02] text-[#0b2410] text-xs font-extrabold disabled:opacity-40"
+                          >
+                            <Key size={12} /> Connect &amp; Save Key
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!jumpPassword || jumpStatus?.testing}
+                            onClick={() => void connectJumpHost(false)}
+                            className="px-2.5 py-1 rounded-lg border border-stroke text-xs text-text-mid hover:text-text-hi disabled:opacity-40"
+                          >
+                            Just Connect
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {jumpStatus && !jumpStatus.testing && (
+                      <div className={`text-[11px] flex items-center gap-1.5 ${jumpStatus.ok ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
+                        {jumpStatus.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                        {jumpStatus.ok
+                          ? `Jump host connected (${jumpStatus.user}@${jumpStatus.hostname})${jumpStatus.note ? ` · ${jumpStatus.note}` : ''}`
+                          : jumpStatus.needsPassword
+                            ? 'Enter your jump host password above and click Connect & Save Key.'
+                            : (jumpStatus.error || 'Jump host connection failed')}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* STEP 3: Your VMs */}
               <div className="border-t border-stroke pt-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-extrabold text-text-hi">2. Connect Your VMs (no ~/.ssh/config editing needed)</span>
+                  <span className="text-xs font-extrabold text-text-hi">
+                    Step 3 · Your Lab VMs {useJumpHost && sharedJumpHost.trim() ? `(via ${sharedJumpHost.trim()})` : ''}
+                  </span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
@@ -290,17 +452,10 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                       className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
                       title="Optionally generate clean Host entries in ~/.ssh/config"
                     >
-                      <FileText size={11} /> Save to ~/.ssh/config
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { const def = defaultVmNodes(); setVmNodes(def); setActiveNodeId(def[0].id); }}
-                      className="text-[11px] px-2 py-0.5 rounded border border-stroke text-text-low hover:text-text-hi"
-                    >
-                      Reset Defaults
+                      <FileText size={11} /> Save ~/.ssh/config
                     </button>
                     <Btn3D variant="slate" size="sm" onClick={addNode}>
-                      <Plus size={12} /> Add Node
+                      <Plus size={12} /> Add VM
                     </Btn3D>
                   </div>
                 </div>
@@ -309,15 +464,18 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                 <div className="space-y-2.5">
                   {vmNodes.map(node => {
                     const test = nodeTests[node.id];
-                    const ks = keySetupMsg[node.id];
                     const isActive = activeNodeId === node.id;
                     const pw = vmCfg.nodePasswords[node.id] ?? '';
-                    const jpw = vmCfg.nodeJumpPasswords[node.id] ?? '';
+                    const askPw = !!pwPromptOpen[node.id];
                     const isAdv = !!advOpen[node.id];
+                    const displayTarget = node.user?.trim() && !node.sshTarget.includes('@')
+                      ? `${node.user.trim()}@${node.sshTarget.trim()}`
+                      : node.sshTarget.trim();
+
                     return (
                       <div key={node.id} className={`rounded-xl border p-2.5 space-y-2 ${isActive ? 'border-[#58cc02]/70 bg-[#58cc02]/5' : 'border-stroke bg-surface'}`}>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <label className="flex items-center gap-1.5 text-xs font-bold text-text-hi cursor-pointer">
+                          <label className="flex items-center gap-1 text-xs font-bold text-text-hi cursor-pointer" title="Default active node">
                             <input
                               type="radio"
                               name="activeVmNode"
@@ -325,110 +483,97 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                               onChange={() => setActiveNodeId(node.id)}
                               className="accent-[#58cc02]"
                             />
-                            Default
                           </label>
                           <input
                             value={node.label}
                             onChange={e => updateNode(node.id, { label: e.target.value })}
                             placeholder="node1"
-                            className="in-code w-24 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                            title="Node display name (e.g. node1, node2)"
+                            className="in-code w-20 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                            title="Display name (e.g. node1)"
                           />
                           <input
                             value={node.user ?? ''}
                             onChange={e => updateNode(node.id, { user: e.target.value })}
-                            placeholder="user (e.g. root)"
-                            className="in-code w-28 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                            title="SSH username (leave blank if using ~/.ssh/config alias)"
+                            placeholder="root"
+                            className="in-code w-20 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                            title="VM SSH username (e.g. root)"
                           />
                           <input
                             value={node.sshTarget}
                             onChange={e => updateNode(node.id, { sshTarget: e.target.value })}
-                            placeholder="IP or alias (172.16.0.111 or labA)"
-                            className="in-code flex-1 min-w-[150px] px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                            title="IP address, hostname, or ~/.ssh/config alias"
+                            placeholder="VM IP or alias (e.g. 172.16.0.111)"
+                            className="in-code flex-1 min-w-[140px] px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                            title="VM IP address or ~/.ssh/config alias"
                           />
+                          <Btn3D
+                            variant="green"
+                            size="sm"
+                            onClick={() => void connectVmNode(node, false)}
+                            disabled={test?.testing || !node.sshTarget.trim()}
+                          >
+                            {test?.testing ? 'Connecting…' : 'Connect'}
+                          </Btn3D>
+                          <button
+                            type="button"
+                            onClick={() => setAdvOpen(p => ({ ...p, [node.id]: !p[node.id] }))}
+                            className="p-1 text-text-low hover:text-text-hi"
+                            title="Advanced SSH options"
+                          >
+                            <ChevronDown size={13} className={`transition-transform ${isAdv ? 'rotate-180' : ''}`} />
+                          </button>
                           {vmNodes.length > 1 && (
                             <button
                               type="button"
                               onClick={() => removeNode(node.id)}
                               className="p-1 text-text-low hover:text-[#ff4b4b]"
-                              title="Remove node"
+                              title="Remove VM"
                             >
                               <Trash2 size={13} />
                             </button>
                           )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          <input
-                            value={node.jumpHost ?? ''}
-                            onChange={e => updateNode(node.id, { jumpHost: e.target.value })}
-                            placeholder="Jump Host optional (e.g. root@192.168.10.2)"
-                            className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
-                            title="Optional ProxyJump / bastion host"
-                          />
-                          <input
-                            type="password"
-                            value={pw}
-                            onChange={e => vmCfg.setNodePassword(node.id, e.target.value)}
-                            placeholder="VM Password (memory-only, optional)"
-                            className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
-                            title="Target VM SSH password (never saved to browser storage)"
-                          />
-                        </div>
-
-                        {!!(node.jumpHost && node.jumpHost.trim()) && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 items-center">
-                            <input
-                              type="password"
-                              value={jpw}
-                              onChange={e => vmCfg.setNodeJumpPassword(node.id, e.target.value)}
-                              placeholder="Jump Host Password (if different from VM)"
-                              className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
-                              title="Separate password for Jump Host (never saved to browser storage)"
-                            />
-                            <label className="flex items-center gap-1.5 text-[11px] text-text-mid cursor-pointer">
+                        {/* Inline password prompt — only appears when VM asks for a password! */}
+                        {askPw && (
+                          <div className="rounded-lg border border-[#ffc800]/60 bg-[#ffc800]/10 p-2.5 space-y-2">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-[#ffc800]">
+                              <Lock size={12} /> Password required for <code className="font-mono">{displayTarget}</code>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
                               <input
-                                type="checkbox"
-                                checked={!!node.jumpViaExec}
-                                onChange={e => updateNode(node.id, { jumpViaExec: e.target.checked })}
-                                className="accent-[#58cc02]"
+                                type="password"
+                                autoFocus
+                                value={pw}
+                                onChange={e => vmCfg.setNodePassword(node.id, e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') void connectVmNode(node, true); }}
+                                placeholder={`Enter password for ${displayTarget}…`}
+                                className="in-code flex-1 min-w-[160px] px-2.5 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
                               />
-                              Chained SSH (jump host already has key to VM)
-                            </label>
+                              <button
+                                type="button"
+                                disabled={!pw || test?.testing}
+                                onClick={() => void connectVmNode(node, true)}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#58cc02] text-[#0b2410] text-xs font-extrabold disabled:opacity-40"
+                              >
+                                <Key size={12} /> Connect &amp; Save Key
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!pw || test?.testing}
+                                onClick={() => void connectVmNode(node, false)}
+                                className="px-2.5 py-1 rounded-lg border border-stroke text-xs text-text-mid hover:text-text-hi disabled:opacity-40"
+                              >
+                                Just Connect
+                              </button>
+                            </div>
+                            <div className="text-[11px] text-text-low">
+                              Tip: Password is kept in memory only (never saved to browser storage). Clicking <strong>Connect &amp; Save Key</strong> installs your SSH key so future connections are automatic.
+                            </div>
                           </div>
                         )}
 
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => void runNodeTest(node)}
-                            disabled={test?.testing || !node.sshTarget.trim()}
-                            className="px-2.5 py-1 rounded-lg border border-[#1cb0f6]/60 text-[11px] font-bold text-[#1cb0f6] hover:bg-[#1cb0f6]/10 disabled:opacity-40"
-                          >
-                            {test?.testing ? 'Testing…' : 'Test SSH'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void runKeySetup(node)}
-                            disabled={ks?.busy || !node.sshTarget.trim()}
-                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#58cc02]/60 text-[11px] font-bold text-[#58cc02] hover:bg-[#58cc02]/10 disabled:opacity-40"
-                            title="Generates local ~/.ssh/id_ed25519 if needed and installs it on this VM for passwordless login"
-                          >
-                            <Key size={11} /> {ks?.busy ? 'Setting up…' : '1-Click Setup SSH Key'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAdvOpen(p => ({ ...p, [node.id]: !p[node.id] }))}
-                            className="flex items-center gap-1 text-[11px] text-text-low hover:text-text-hi ml-auto"
-                          >
-                            Advanced <ChevronDown size={12} className={`transition-transform ${isAdv ? 'rotate-180' : ''}`} />
-                          </button>
-                        </div>
-
                         {isAdv && (
-                          <div className="space-y-1.5 pt-1 border-t border-stroke/60">
+                          <div className="space-y-1.5 pt-1.5 border-t border-stroke/60">
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                               <input
                                 value={node.port ?? ''}
@@ -449,30 +594,37 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                                 className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
                               />
                             </div>
-                            <label className="flex items-center gap-2 text-[11px] text-text-mid cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={!!node.useSudo}
-                                onChange={e => updateNode(node.id, { useSudo: e.target.checked })}
-                                className="accent-[#58cc02]"
-                              />
-                              Use passwordless <code className="font-mono">sudo -n</code> (only needed for non-root SSH users)
-                            </label>
+                            <div className="flex items-center gap-4 flex-wrap">
+                              <label className="flex items-center gap-1.5 text-[11px] text-text-mid cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={!!node.jumpViaExec}
+                                  onChange={e => updateNode(node.id, { jumpViaExec: e.target.checked })}
+                                  className="accent-[#58cc02]"
+                                />
+                                Chained SSH (use jump host&apos;s keys)
+                              </label>
+                              <label className="flex items-center gap-1.5 text-[11px] text-text-mid cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={!!node.useSudo}
+                                  onChange={e => updateNode(node.id, { useSudo: e.target.checked })}
+                                  className="accent-[#58cc02]"
+                                />
+                                Use <code className="font-mono">sudo -n</code> (non-root user)
+                              </label>
+                            </div>
                           </div>
                         )}
 
-                        {ks && !ks.busy && (
-                          <div className={`text-[11px] flex items-center gap-1.5 ${ks.ok ? 'text-[#58cc02]' : 'text-[#ffc800]'}`}>
-                            {ks.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
-                            {ks.text}
-                          </div>
-                        )}
                         {test && !test.testing && (
                           <div className={`text-[11px] flex items-center gap-1.5 ${test.ok ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
                             {test.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
                             {test.ok
-                              ? `${test.user}@${test.hostname} · ${test.os} (${test.kernel})`
-                              : test.error || 'SSH connection failed'}
+                              ? `${test.user}@${test.hostname} · ${test.os} (${test.kernel})${test.note ? ` · ${test.note}` : ''}`
+                              : test.needsPassword
+                                ? `Auth needed for ${displayTarget} — enter the password above.`
+                                : (test.error || 'SSH connection failed')}
                           </div>
                         )}
                       </div>
@@ -484,7 +636,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
               <label className="flex items-center justify-between gap-3 text-xs text-text-mid border-t border-stroke pt-2.5">
                 <span>
                   Real VM reboot on Quiz/Exam submit{' '}
-                  <span className="text-text-low">(runs <code className="font-mono">systemctl reboot</code> &amp; waits for SSH; off = instant config persistence check)</span>
+                  <span className="text-text-low">(runs <code className="font-mono">systemctl reboot</code> &amp; waits for SSH)</span>
                 </span>
                 <input
                   type="checkbox"

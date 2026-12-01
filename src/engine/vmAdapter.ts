@@ -36,6 +36,8 @@ export interface VmTestResult {
   user?: string;
   os?: string;
   kernel?: string;
+  needsPassword?: boolean;
+  suggestedJumpViaExec?: boolean;
   error?: string;
 }
 

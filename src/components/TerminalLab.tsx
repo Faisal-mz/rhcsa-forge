@@ -134,12 +134,46 @@ function resolveRemotePath(cwd: string, target: string): string {
   return `${base}/${target}`;
 }
 
-function parseEditorCommand(line: string): string | null {
-  const parts = line.trim().split(/\s+/);
-  if (parts.length === 2 && (parts[0] === 'vim' || parts[0] === 'vi' || parts[0] === 'nano')) {
-    return parts[1];
+type EditorMatch = { kind: 'open'; path: string } | { kind: 'usage'; cmd: string } | null;
+
+function parseEditorCommand(line: string): EditorMatch {
+  const raw = line.trim();
+  if (!raw || /[|;&<>]/.test(raw)) return null;
+  let parts = raw.split(/\s+/);
+  if (parts[0] === 'sudo') parts = parts.slice(1);
+  if (!parts.length) return null;
+
+  const cmd = parts[0];
+  if (cmd === 'vim' || cmd === 'vi' || cmd === 'nano') {
+    const fileArg = parts.slice(1).find(a => !a.startsWith('-'));
+    if (!fileArg) return { kind: 'usage', cmd };
+    return { kind: 'open', path: fileArg };
+  }
+  if (cmd === 'visudo') {
+    if (parts.some(a => a === '-c' || a === '-cf' || a === '--check')) return null;
+    const fIdx = parts.indexOf('-f');
+    const target = fIdx >= 0 && parts[fIdx + 1] ? parts[fIdx + 1] : '/etc/sudoers';
+    return { kind: 'open', path: target };
   }
   return null;
+}
+
+/** Prevent common pager/TUI commands from hanging a non-PTY SSH pipe */
+function rewriteNonTtyCommand(line: string): string {
+  const trimmed = line.trim();
+  if (/^(sudo\s+)?man\s+/.test(trimmed) && !/[|;&]/.test(trimmed)) {
+    return `MANPAGER=cat PAGER=cat ${trimmed} | col -b`;
+  }
+  if (/^(sudo\s+)?top$/.test(trimmed)) {
+    return `${trimmed} -b -n 1 | head -n 30`;
+  }
+  if (/^(sudo\s+)?(systemctl|journalctl|timedatectl|hostnamectl|loginctl|localectl)\b/.test(trimmed)) {
+    return `SYSTEMD_PAGER=cat PAGER=cat ${trimmed}`;
+  }
+  if (/^(sudo\s+)?(less|more)\s+/.test(trimmed) && !/[|;&]/.test(trimmed)) {
+    return trimmed.replace(/^((?:sudo\s+)?)(?:less|more)\s+/, '$1cat ');
+  }
+  return line;
 }
 
 interface SshPromptState {
@@ -432,9 +466,14 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
       return;
     }
 
-    const editorTarget = parseEditorCommand(line);
-    if (editorTarget) {
-      const fullPath = resolveRemotePath(activeSshPrompt.cwd, editorTarget);
+    const editorMatch = parseEditorCommand(line);
+    if (editorMatch?.kind === 'usage') {
+      push([{ kind: 'sys', text: `Usage: ${editorMatch.cmd} <filepath> (e.g. ${editorMatch.cmd} /etc/motd) — opens the built-in modal Vim editor over SSH.` }]);
+      setInput('');
+      return;
+    }
+    if (editorMatch?.kind === 'open') {
+      const fullPath = resolveRemotePath(activeSshPrompt.cwd, editorMatch.path);
       setInput('');
       try {
         const res = await readVmFile(vmCfg.vmBridgeUrl, vmCfg.vmBridgeToken, activeNode, fullPath);
@@ -450,6 +489,7 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
       return;
     }
 
+    const remoteLine = rewriteNonTtyCommand(line);
     setInput('');
     setSshRunning(true);
     const controller = new AbortController();
@@ -462,7 +502,7 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
         vmCfg.vmBridgeToken,
         sessionIdRef.current,
         activeNode,
-        line,
+        remoteLine,
         {
           onOut: text => {
             const chunks = text.replace(/\r/g, '').split('\n');

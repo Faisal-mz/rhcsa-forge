@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { SquareTerminal, BookOpen, RotateCcw, FileCode2, X, Server, RefreshCw, Wrench, Settings as SettingsIcon } from 'lucide-react';
+import { SquareTerminal, BookOpen, RotateCcw, FileCode2, X, Server, RefreshCw, Wrench, Settings as SettingsIcon, Download } from 'lucide-react';
 import { freshVM, getFile, resolvePath, cloneVM, simulateReboot } from '../engine/virtualSystem';
 import type { RhelVM } from '../engine/virtualSystem';
 import { execLine, emptyCtx, type ExecCtx } from '../engine/commandParser';
@@ -10,6 +10,7 @@ import {
   checkBridgeHealth,
   computeProvisionOps,
   execOnVmStream,
+  getBridgeScriptUrl,
   inspectVm,
   interruptVmSession,
   provisionVm,
@@ -616,8 +617,16 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
         <div className="flex items-center gap-2 flex-wrap px-3 py-2 bg-[#23171a] border-b border-[#ff4b4b]/40 text-xs text-[#f1f7fa] shrink-0">
           <span className="font-bold text-[#ff6b6b]">SSH Bridge offline</span>
           <span className="text-[#a9bcc7]">Run locally:</span>
-          <code className="font-mono px-2 py-0.5 rounded bg-[#0d171c] text-[#58cc02] border border-[#2b434e]">npm run vm-bridge</code>
-          {bridgeErr && <span className="text-[#718d9b] truncate max-w-[200px]">({bridgeErr})</span>}
+          <code className="font-mono px-2 py-0.5 rounded bg-[#0d171c] text-[#58cc02] border border-[#2b434e]">node vm-bridge.mjs</code>
+          <a
+            href={getBridgeScriptUrl()}
+            download="vm-bridge.mjs"
+            className="flex items-center gap-1 px-2 py-0.5 rounded border border-[#58cc02]/60 text-[#58cc02] hover:bg-[#58cc02]/10"
+            title="Download standalone vm-bridge.mjs"
+          >
+            <Download size={11} /> download
+          </a>
+          {bridgeErr && <span className="text-[#718d9b] truncate max-w-[180px]">({bridgeErr})</span>}
           <div className="flex-1" />
           <button
             type="button"

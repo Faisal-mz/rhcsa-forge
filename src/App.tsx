@@ -174,14 +174,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="hidden lg:inline-flex pill shrink-0 items-center gap-1.5 cursor-pointer hover:border-[#1cb0f6] transition-colors"
+            className="hidden sm:inline-flex pill shrink-0 items-center gap-1.5 cursor-pointer hover:border-[#1cb0f6] transition-colors"
             style={progress.settings.executionMode === 'ssh' ? { borderColor: '#58cc02', color: '#58cc02' } : undefined}
             title="Switch between Web Simulator and Live SSH VMs"
           >
             {progress.settings.executionMode === 'ssh' ? (
               <><Server size={12} /> LIVE VM · {activeNode?.label} ({activeNode?.sshTarget})</>
             ) : (
-              'EX200 · RHEL 10 · offline simulator'
+              <><Server size={12} /> Web Sim · Connect VM</>
             )}
           </button>
         <div className="flex-1 min-w-2" />
@@ -210,6 +210,14 @@ export default function App() {
           </button>
           <button onClick={() => openMan()} className="p-2 rounded-xl border-2 border-stroke text-text-mid hover:bg-surface-hover hover:text-text-hi transition-colors shrink-0" title="Offline man pages">
             <BookOpen size={15} />
+          </button>
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="sm:hidden p-2 rounded-xl border-2 border-stroke text-text-mid hover:bg-surface-hover hover:text-text-hi transition-colors shrink-0"
+            style={progress.settings.executionMode === 'ssh' ? { borderColor: '#58cc02', color: '#58cc02' } : undefined}
+            title="VM / SSH Connection Settings"
+          >
+            <Server size={15} />
           </button>
           <button onClick={() => setSettingsOpen(true)} className="p-2 rounded-xl border-2 border-stroke text-text-mid hover:bg-surface-hover hover:text-text-hi transition-colors shrink-0" title="Settings">
             <SettingsIcon size={15} />

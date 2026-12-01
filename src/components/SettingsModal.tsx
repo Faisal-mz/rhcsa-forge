@@ -10,7 +10,7 @@ import {
   type Progress,
   type VmNodeConfig,
 } from '../store';
-import { checkBridgeHealth, testVmNode, type BridgeHealth, type VmTestResult } from '../engine/vmAdapter';
+import { checkBridgeHealth, getBridgeLaunchCommands, testVmNode, type BridgeHealth, type VmTestResult } from '../engine/vmAdapter';
 import { Btn3D } from './ui';
 
 interface Props {
@@ -32,8 +32,9 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
   const [bridgeStatus, setBridgeStatus] = useState<BridgeHealth | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
   const [nodeTests, setNodeTests] = useState<Record<string, VmTestResult & { testing?: boolean }>>({});
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState('');
+  const bridgeCmds = getBridgeLaunchCommands();
 
   function save() {
     const cleanNodes = vmNodes.filter(n => n.label.trim() || n.sshTarget.trim());
@@ -90,10 +91,10 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
     });
   }
 
-  function copyBridgeCmd() {
-    navigator.clipboard?.writeText('npm run vm-bridge').catch(() => {});
-    setCopiedCmd(true);
-    setTimeout(() => setCopiedCmd(false), 1800);
+  function copyText(id: string, text: string) {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedCmd(id);
+    setTimeout(() => setCopiedCmd(null), 1800);
   }
 
   function doExport() {
@@ -169,18 +170,45 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-extrabold text-text-hi">Local SSH Bridge</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <a
+                      href={bridgeCmds.scriptUrl}
+                      download="vm-bridge.mjs"
+                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-[#58cc02]/60 text-[#58cc02] hover:bg-[#58cc02]/10"
+                      title="Download standalone vm-bridge.mjs (requires Node.js 18+)"
+                    >
+                      <Download size={11} /> vm-bridge.mjs
+                    </a>
                     <button
                       type="button"
-                      onClick={copyBridgeCmd}
+                      onClick={() => copyText('npm', 'npm run vm-bridge')}
                       className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
-                      title="Copy bridge command"
+                      title="Copy repo command"
                     >
-                      <Copy size={11} /> {copiedCmd ? 'copied!' : 'npm run vm-bridge'}
+                      <Copy size={11} /> {copiedCmd === 'npm' ? 'copied!' : 'npm run vm-bridge'}
                     </button>
                     <Btn3D variant="blue" size="sm" onClick={() => void runBridgeCheck()} disabled={checkingBridge}>
                       <RefreshCw size={12} className={checkingBridge ? 'animate-spin' : ''} /> Test Bridge
                     </Btn3D>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stroke bg-surface p-2 space-y-1">
+                  <div className="text-[11px] text-text-low">Using the deployed web app without cloning the repo? Run once in your terminal (Node 18+):</div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => copyText('unix', bridgeCmds.unix)}
+                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
+                    >
+                      <Copy size={11} /> {copiedCmd === 'unix' ? 'copied!' : 'Copy macOS/Linux curl'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyText('ps', bridgeCmds.powershell)}
+                      className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
+                    >
+                      <Copy size={11} /> {copiedCmd === 'ps' ? 'copied!' : 'Copy Windows PowerShell'}
+                    </button>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">

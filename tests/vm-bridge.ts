@@ -1,6 +1,6 @@
 // Tests for Live SSH VM bridge, SSH argument validation, snapshot hydration, and store migration
 import { defaultProgress, defaultVmNodes, importProgress } from '../src/store';
-import { hydrateVmFromSnapshot, extractTaskPaths, computeProvisionOps } from '../src/engine/vmAdapter';
+import { hydrateVmFromSnapshot, extractTaskPaths, computeProvisionOps, getBridgeLaunchCommands } from '../src/engine/vmAdapter';
 import {
   userExists, userHasUid, userInSuppGroup, fileModeIs, aclHas, fileCtxIs,
   lvMountedPersistently, fwPermanent, fwRuntime, seBoolPermanentOn, connHasIp, connAutoconnect,
@@ -133,6 +133,10 @@ console.log('== Path Discovery & Provision Ops ==');
     && ops.some(o => o.kind === 'user' && o.name === 'hana')
     && ops.some(o => o.kind === 'mkdir' && o.path === '/srv/drop-77')
     && ops.some(o => o.kind === 'file' && o.path === '/etc/custom.conf'));
+
+  const cmds = getBridgeLaunchCommands();
+  t('getBridgeLaunchCommands returns downloadable scriptUrl and unix/ps one-liners',
+    cmds.scriptUrl.endsWith('/vm-bridge.mjs') && cmds.unix.includes('curl') && cmds.powershell.includes('irm'));
 }
 
 console.log('== Bridge HTTP Health & CORS Handler ==');

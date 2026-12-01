@@ -7,10 +7,11 @@ import type { CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Flame, Lock, Crown, Trophy, Zap, BookOpen, ChevronDown,
-  Settings, GraduationCap, Sparkles, Target, CalendarCheck, Wrench, EyeOff, RotateCcw,
+  Settings, GraduationCap, Sparkles, Target, CalendarCheck, Wrench, EyeOff, RotateCcw, Server, Monitor,
 } from 'lucide-react';
 import type { Progress } from '../store';
 import { readiness, streakCount, dayProgress } from '../store';
+import { useVmSettings } from '../context/VmContext';
 import type { Day } from '../types';
 import { Btn3D, Card3D, ChunkyProgress, UNITS, unitOfDay } from './ui';
 import type { UnitTheme } from './ui';
@@ -244,6 +245,7 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
   days: Day[]; progress: Progress;
   onOpenDay: (day: number) => void; onOpenDrill: () => void; onOpenExam: () => void; onOpenSettings: () => void;
 }) {
+  const vmCfg = useVmSettings();
   const [openGuides, setOpenGuides] = useState<Record<number, boolean>>({});
   const [openDay, setOpenDay] = useState<number | null>(null);
 
@@ -398,6 +400,64 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
                 );
               })}
             </div>
+          </Card3D>
+
+          {/* VM backend mode selector */}
+          <Card3D className="space-y-2.5 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black uppercase tracking-wider text-text-hi flex items-center gap-1.5">
+                <Server size={14} style={{ color: vmCfg.executionMode === 'ssh' ? 'var(--color-duo-green)' : 'var(--color-duo-blue)' }} />
+                Lab Environment
+              </span>
+              <span className="text-[11px] font-mono text-text-low">
+                {vmCfg.executionMode === 'ssh' ? 'SSH VMs' : 'Web Sim'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border-2 border-stroke bg-surface p-1">
+              <button
+                type="button"
+                onClick={() => { sfxClick(); vmCfg.setExecutionMode('sim'); }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-extrabold transition-colors ${
+                  vmCfg.executionMode === 'sim'
+                    ? 'bg-[#1cb0f6] text-[#06202e]'
+                    : 'text-text-mid hover:text-text-hi'
+                }`}
+              >
+                <Monitor size={13} /> Web Sim
+              </button>
+              <button
+                type="button"
+                onClick={() => { sfxClick(); vmCfg.setExecutionMode('ssh'); }}
+                className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-extrabold transition-colors ${
+                  vmCfg.executionMode === 'ssh'
+                    ? 'bg-[#58cc02] text-[#0b2410]'
+                    : 'text-text-mid hover:text-text-hi'
+                }`}
+              >
+                <Server size={13} /> Live VMs
+              </button>
+            </div>
+            {vmCfg.executionMode === 'ssh' && (
+              <div className="flex flex-wrap gap-1.5">
+                {vmCfg.vmNodes.map(n => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => { sfxClick(); vmCfg.setActiveNodeId(n.id); }}
+                    className={`font-mono text-[11px] px-2 py-0.5 rounded-full border transition-colors ${
+                      n.id === vmCfg.activeNodeId
+                        ? 'border-[#58cc02] bg-[#58cc02]/15 text-[#58cc02] font-bold'
+                        : 'border-stroke text-text-low hover:text-text-hi'
+                    }`}
+                  >
+                    {n.label} ({n.sshTarget || '?'})
+                  </button>
+                ))}
+              </div>
+            )}
+            <Btn3D variant="slate" size="sm" className="w-full" onClick={() => { sfxClick(); onOpenSettings(); }}>
+              <Settings size={13} /> Configure SSH VMs
+            </Btn3D>
           </Card3D>
 
           {/* quick launch */}

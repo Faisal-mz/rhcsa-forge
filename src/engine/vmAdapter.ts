@@ -41,6 +41,22 @@ function baseUrl(url: string): string {
   return (url || 'http://127.0.0.1:8787').trim().replace(/\/+$/, '');
 }
 
+/** Public URL of the downloadable vm-bridge.mjs script in the deployed/dev app */
+export function getBridgeScriptUrl(): string {
+  const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/rhcsa-forge/';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://faisal-mz.github.io';
+  return `${origin}${base.replace(/\/?$/, '/')}vm-bridge.mjs`;
+}
+
+export function getBridgeLaunchCommands(): { unix: string; powershell: string; scriptUrl: string } {
+  const scriptUrl = getBridgeScriptUrl();
+  return {
+    scriptUrl,
+    unix: `curl -fsSL "${scriptUrl}" -o vm-bridge.mjs && node vm-bridge.mjs`,
+    powershell: `irm "${scriptUrl}" -OutFile vm-bridge.mjs; node vm-bridge.mjs`,
+  };
+}
+
 function headers(token?: string): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token?.trim()) h['X-Bridge-Token'] = token.trim();

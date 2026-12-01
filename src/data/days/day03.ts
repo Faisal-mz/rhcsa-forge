@@ -391,8 +391,76 @@ const b8: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd3m1', title: 'ugo/rwx, umask & Special Bits', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd3m2', title: 'POSIX ACLs', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd3m1', title: 'ugo/rwx, umask & Special Bits', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd3m1w1', kind: 'build',
+        prompt: 'Build the command that sets /root/secret.txt to rw-r----- using octal notation (owner read/write, group read-only, others nothing).',
+        tiles: ['chmod', '640', '/root/secret.txt'],
+        answer: ['chmod', '640', '/root/secret.txt'],
+        distractors: ['740', '604', 'chown', 'u+x'],
+        explain: 'r=4, w=2, x=1 per class: rw-=6, r--=4, ---=0, so 640. An octal chmod REPLACES all nine bits at once; use symbolic tweaks like `u+x` when you only want to change one class.',
+      },
+      {
+        id: 'd3m1w2', kind: 'missing',
+        prompt: 'Complete the command so /srv/report is owned by user maria AND group devops in one shot.',
+        broken: 'chown [ ___ ] /srv/report',
+        options: ['maria:devops', 'maria', ':devops', 'devops:maria', 'maria.devops'],
+        explain: '`chown maria:devops` sets owner and group together. `:devops` alone would change only the group and leave root as owner — half the job done.',
+      },
+      {
+        id: 'd3m1w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'Prepare /srv/project for the devops team: group devops owns it, and every NEW file created inside must inherit that group. One line below breaks the inheritance requirement — tap it.',
+        badCmd: 'chown :devops /srv/project\nchmod 770 /srv/project\nchmod 2770 /srv/project',
+        answerLine: 'chmod 770 /srv/project',
+        answer: [],
+        explain: 'Plain 770 sets no special bit. The leading 2 in 2770 is SGID, which makes new files inherit the directory\'s group — without it, members\' files land in their private groups.',
+      },
+      {
+        id: 'd3m1w4', kind: 'chain',
+        prompt: 'In ONE line: create /root/keys.txt containing the word "secret", then lock it down to exactly mode 600 — but only run chmod if the file was actually created.',
+        tiles: ['echo', 'secret', '>', '/root/keys.txt', '&&', 'chmod', '600', '/root/keys.txt'],
+        answer: ['echo', 'secret', '>', '/root/keys.txt', '&&', 'chmod', '600', '/root/keys.txt'],
+        distractors: ['640', '>>', 'umask 600', ';'],
+        explain: '`&&` chains the chmod onto a successful echo. 600 = rw- --- ---: owner read/write, group and other get nothing — the right mode for credential files.',
+      },
+    ] },
+  { id: 'd3m2', title: 'POSIX ACLs', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd3m2w1', kind: 'build',
+        prompt: 'Build the command that gives user andrew read and write on /root/plan.txt via an ACL, without touching the file\'s owner, group or base mode.',
+        tiles: ['setfacl', '-m', 'u:andrew:rw', '/root/plan.txt'],
+        answer: ['setfacl', '-m', 'u:andrew:rw', '/root/plan.txt'],
+        distractors: ['-x', 'g:andrew:rw', 'chown', 'getfacl'],
+        explain: '`-m` modifies ACL entries; the named-user rule `u:andrew:rw` adds access while base ownership stays root:root. `chown` would instead hand the whole file over.',
+      },
+      {
+        id: 'd3m2w2', kind: 'missing',
+        prompt: 'Complete the command so every file created inside /srv/shared in the FUTURE automatically grants group webteam rwx.',
+        broken: 'setfacl [ ___ ] g:webteam:rwx /srv/shared',
+        options: ['-d -m', '-m', '-x', '-b', '-R'],
+        explain: '`-d -m` sets a DEFAULT ACL, stamped onto every file created inside the directory afterwards. Plain `-m` only changes the directory\'s own access ACL and inherits nothing.',
+      },
+      {
+        id: 'd3m2w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'The task: give andrew rw access to /root/plan.txt WITHOUT changing the file\'s owner or group. One line below violates that requirement — tap it.',
+        badCmd: 'chown andrew /root/plan.txt\nsetfacl -m u:andrew:rw /root/plan.txt\ngetfacl /root/plan.txt',
+        answerLine: 'chown andrew /root/plan.txt',
+        answer: [],
+        explain: '`chown` makes andrew the OWNER, wiping root\'s ownership — a much bigger change than the task asked for. `setfacl -m u:andrew:rw` adds just the access while owner/group stay root.',
+      },
+      {
+        id: 'd3m2w4', kind: 'build',
+        prompt: 'Build the command that displays every ACL entry (named users, mask, defaults) on /srv/report.',
+        tiles: ['getfacl', '/srv/report'],
+        answer: ['getfacl', '/srv/report'],
+        distractors: ['setfacl -l', 'ls -l', 'setfacl -b', '-d'],
+        explain: '`getfacl` prints the user::, named user:, group::, mask:: and other:: entries. A `+` after the mode in ls -l is the hint that an ACL exists — getfacl shows the details.',
+      },
+    ] },
 ];
 
 export const day03: Day = {

@@ -364,8 +364,72 @@ const b7: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd18m1', title: 'Ports & Booleans', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd18m2', title: 'End-to-end httpd troubleshooting', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd18m1', title: 'Ports & Booleans', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd18m1w1', kind: 'build',
+        prompt: 'httpd must be able to bind TCP port 8142. Build the command that labels that port for httpd — permanently.',
+        tiles: ['semanage', 'port', '-a', '-t', 'http_port_t', '-p', 'tcp', '8142'],
+        answer: ['semanage', 'port', '-a', '-t', 'http_port_t', '-p', 'tcp', '8142'],
+        distractors: ['-m', 'udp', 'setsebool', 'firewall-cmd', '8081'],
+        explain: '`semanage port -a -t http_port_t -p tcp 8142` adds the port to the http_port_t label inside SELinux policy — persistent on its own, no extra flag needed. `-p tcp` matters because the same number can carry a different label for udp, and an unlabeled port gives httpd "Permission denied" even with the firewall open.',
+      },
+      {
+        id: 'd18m1w2', kind: 'missing',
+        prompt: 'httpd must serve content from /home AND keep that ability after reboot. Complete the command.',
+        broken: 'setsebool [ ___ ] httpd_enable_homedirs on',
+        options: ['-P', '-a', '-t', '--permanent', '-p'],
+        explain: '`-P` writes the boolean value into SELinux policy as well as the runtime — without it the change reverts at reboot and the persistence check fails. `--permanent` is a firewall-cmd flag, not a setsebool option; `-a` belongs to getsebool (list all).',
+      },
+      {
+        id: 'd18m1w3', kind: 'mistake',
+        prompt: 'Task: httpd may make outbound network connections NOW and after every reboot. One of these two commands fails the "after reboot" half — tap it.',
+        badCmd: 'getsebool httpd_can_network_connect\nsetsebool httpd_can_network_connect on',
+        answerLine: 'setsebool httpd_can_network_connect on',
+        explain: 'Without `-P` the boolean changes runtime only — reboot flips it back to off and the grader sees the old value. `setsebool -P httpd_can_network_connect on` writes policy and runtime together, satisfying both checks.',
+      },
+      {
+        id: 'd18m1w4', kind: 'chain',
+        prompt: 'In ONE line: list every port labeled for http services, then — if the grep matched — report whether httpd may make outbound network connections.',
+        tiles: ['semanage', 'port', '-l', '|', 'grep', 'http', '&&', 'getsebool', 'httpd_can_network_connect'],
+        answer: ['semanage', 'port', '-l', '|', 'grep', 'http', '&&', 'getsebool', 'httpd_can_network_connect'],
+        distractors: ['-a', '||', 'semanage -l', 'setsebool'],
+        explain: '`semanage port -l | grep http` shows every port httpd may bind — reading it FIRST avoids the `-a` failure "already defined" on ports like 8443 that are labeled out of the box. `&&` runs the boolean check only when the grep succeeded.',
+      },
+    ] },
+  { id: 'd18m2', title: 'End-to-end httpd troubleshooting', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd18m2w1', kind: 'build',
+        prompt: 'Build the ONE line that opens TCP port 8080 in firewalld so it works right now AND after the next reboot.',
+        tiles: ['firewall-cmd', '--permanent', '--add-port=8080/tcp', '&&', 'firewall-cmd', '--reload'],
+        answer: ['firewall-cmd', '--permanent', '--add-port=8080/tcp', '&&', 'firewall-cmd', '--reload'],
+        distractors: ['--add-service=http', '--runtime-to-permanent', '--add-port=8080', 'systemctl restart firewalld'],
+        explain: '`--permanent` writes the rule to disk and `--reload` loads it into the RUNNING firewall. A runtime-only rule vanishes at reboot; a permanent rule without reload is not live now — you need both halves for both grading axes.',
+      },
+      {
+        id: 'd18m2w2', kind: 'missing',
+        prompt: 'httpd serves 403 from the custom docroot /webdata. Complete the semanage rule that gives the tree the type httpd is allowed to read.',
+        broken: 'semanage fcontext -a -t [ ___ ] "/webdata(/.*)?"',
+        options: ['httpd_sys_content_t', 'httpd_sys_script_exec_t', 'default_t', 'admin_home_t', 'var_www_t'],
+        explain: 'Files under a custom docroot need `httpd_sys_content_t` so the httpd_t process domain may read them; default_t or admin_home_t produce "Permission denied" and a 403. `httpd_sys_script_exec_t` is for CGI executables, not static content.',
+      },
+      {
+        id: 'd18m2w3', kind: 'mistake',
+        prompt: 'Finishing the stack for httpd on port 8080: SELinux port label is already done. One of these three commands breaks persistence — tap it.',
+        badCmd: 'firewall-cmd --add-port=8080/tcp\nsystemctl enable --now httpd\nrestorecon -Rv /webdata',
+        answerLine: 'firewall-cmd --add-port=8080/tcp',
+        explain: 'Without `--permanent` the firewall rule lives only in the runtime — the reboot rebuilds firewalld from the permanent config and the port closes again, scoring zero on the persistence check. Exam-correct: `firewall-cmd --permanent --add-port=8080/tcp && firewall-cmd --reload`.',
+      },
+      {
+        id: 'd18m2w4', kind: 'chain',
+        prompt: 'In ONE line: confirm the custom fcontext rule for /webdata is recorded in policy (grep the local rule file), then — only if found — relabel the whole tree to match.',
+        tiles: ['grep', 'webdata', '/etc/selinux/targeted/contexts/files/file_contexts.local', '&&', 'restorecon', '-Rv', '/webdata'],
+        answer: ['grep', 'webdata', '/etc/selinux/targeted/contexts/files/file_contexts.local', '&&', 'restorecon', '-Rv', '/webdata'],
+        distractors: ['/etc/passwd', 'chcon', '||', 'ls -Z'],
+        explain: '`semanage fcontext -a` stores local rules in file_contexts.local under /etc/selinux/targeted — grepping it proves the rule is in policy, not just applied by hand. Then `restorecon -Rv /webdata` stamps the type onto every existing file, which is what makes the docroot servable.',
+      },
+    ] },
 ];
 
 export const day18: Day = {

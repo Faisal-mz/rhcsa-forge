@@ -264,7 +264,41 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd1m1', title: 'Shell, Redirection & Users', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
+  { id: 'd1m1', title: 'Shell, Redirection & Users', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd1m1w1', kind: 'build',
+        prompt: 'Build the command that puts exactly one line, "Authorized access only", into /etc/motd (the file may not exist yet).',
+        tiles: ['echo', '"Authorized access only"', '>', '/etc/motd'],
+        answer: ['echo', '"Authorized access only"', '>', '/etc/motd'],
+        distractors: ['>>', '2>', 'cat', '/etc/motd'],
+        explain: '`>` redirects stdout into /etc/motd, truncating (or creating) it first. Appending later lines uses `>>`, which adds without erasing what is already there.',
+      },
+      {
+        id: 'd1m1w2', kind: 'missing',
+        prompt: 'ls on a missing path prints "No such file or directory". Complete the command so ONLY that error message is captured into /tmp/err.log.',
+        broken: 'ls /nonexistent [ ___ ] /tmp/err.log',
+        options: ['2>', '>', '>>', '&>', '|'],
+        explain: 'Errors travel on stderr, stream 2. `2>` sends just the error into /tmp/err.log while stdout stays on screen; `&>` would merge both streams into the file.',
+      },
+      {
+        id: 'd1m1w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'The task: append the banner "- managed by RHCSA Forge" to the END of /etc/motd, which already contains "Welcome to node1". One of these two commands destroys required content — tap it.',
+        badCmd: 'echo "- managed by RHCSA Forge" >> /etc/motd\necho "- managed by RHCSA Forge" > /etc/motd',
+        answerLine: 'echo "- managed by RHCSA Forge" > /etc/motd',
+        answer: [],
+        explain: '`>` truncates /etc/motd first, erasing "Welcome to node1". `>>` appends without touching existing lines — the safe exam default for building up a file.',
+      },
+      {
+        id: 'd1m1w4', kind: 'chain',
+        prompt: 'In ONE line: create /root/notes with any missing parents, then write the number 6 into /root/notes/fstab-fields.txt — and only write the file if the directory was created.',
+        tiles: ['mkdir', '-p', '/root/notes', '&&', 'echo', '6', '>', '/root/notes/fstab-fields.txt'],
+        answer: ['mkdir', '-p', '/root/notes', '&&', 'echo', '6', '>', '/root/notes/fstab-fields.txt'],
+        distractors: ['-r', '>>', ';', 'touch'],
+        explain: '`mkdir -p` creates /root/notes even when parents are missing; `&&` runs the echo only if mkdir succeeded. `>>` would append to an old file instead of writing a fresh 6.',
+      },
+    ] },
   {
     id: 'd1m2', title: 'Offline Docs & vim', slides: [s2a, s2b], examples: [e2],
     labs: [
@@ -279,6 +313,40 @@ const modules: Module[] = [
         check: vm => fileHasContent(vm, '/etc/motd', 'edited in vim')
           ? ok(['Line added via the editor.'])
           : fail(['/etc/motd does not contain "edited in vim" — open the editor tab (vim /etc/motd), add the line, and Save.']),
+      },
+    ],
+    warmups: [
+      {
+        id: 'd1m2w1', kind: 'build',
+        prompt: 'Build the command that opens the FILE-FORMAT man page for crontab — the one documenting the m h dom mon dow scheduling syntax.',
+        tiles: ['man', '5', 'crontab'],
+        answer: ['man', '5', 'crontab'],
+        distractors: ['1', '-k', '8', 'pinfo'],
+        explain: 'Section 5 = file formats, section 1 = user commands. `man 5 crontab` shows the crontab syntax; plain `man crontab` shows the section-1 command page instead.',
+      },
+      {
+        id: 'd1m2w2', kind: 'missing',
+        prompt: 'The exam box is offline. Complete the command so it searches EVERY man page name and description for the keyword "password".',
+        broken: 'man [ ___ ] password',
+        options: ['-k', '5', '-a', '-f', '1'],
+        explain: '`man -k` (same as apropos) greps page names and short descriptions — the offline way to discover which tool or config file handles a topic.',
+      },
+      {
+        id: 'd1m2w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'You opened /etc/hosts in vim, added the line "10.0.0.5 serverb", and pressed Esc. The session below must SAVE that line and exit — but one keystroke line throws your edit away. Tap it.',
+        badCmd: 'vim /etc/hosts\ni → type "10.0.0.5 serverb" → Esc\n:q!\n:wq',
+        answerLine: ':q!',
+        answer: [],
+        explain: '`:q!` quits DISCARDING changes — the edit never reaches disk, so an exam grader sees nothing. `:wq` writes first, then quits.',
+      },
+      {
+        id: 'd1m2w4', kind: 'chain',
+        prompt: 'In ONE line: create /root/docs (parents allowed), then save the apropos search for "passwd" — output AND errors — into /root/docs/passwd-man.txt.',
+        tiles: ['mkdir', '-p', '/root/docs', '&&', 'man', '-k', 'passwd', '&>', '/root/docs/passwd-man.txt'],
+        answer: ['mkdir', '-p', '/root/docs', '&&', 'man', '-k', 'passwd', '&>', '/root/docs/passwd-man.txt'],
+        distractors: ['2>', '>', 'apropos', ';'],
+        explain: '`&>` captures stdout and stderr together, so warnings land in the file too. `&&` keeps the redirect from running if `mkdir -p /root/docs` fails.',
       },
     ],
   },

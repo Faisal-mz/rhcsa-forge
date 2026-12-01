@@ -13,7 +13,7 @@ export interface ExecResult {
   editor?: string | null; cleared?: boolean; rebooted?: boolean;
 }
 export interface IO {
-  stdout: string[]; stderr: string[]; exit: number; stdin: string[];
+  stdout: string[]; stderr: string[]; exit: number; stdin: string[]; noFinalNewline?: boolean;
   out(...l: (string | undefined)[]): void;
   err(...l: (string | undefined)[]): void;
   code(c: number): void;
@@ -22,7 +22,7 @@ export const DUMMY_RESULT: ExecResult = { stdout: [], stderr: [], code: 0 };
 
 export function makeIO(stdin: string[]): IO {
   const io: IO = {
-    stdout: [], stderr: [], exit: 0, stdin,
+    stdout: [], stderr: [], exit: 0, stdin, noFinalNewline: false,
     out(...l) { io.stdout.push(...(l.filter(x => x !== undefined) as string[])); },
     err(...l) { io.stderr.push(...(l.filter(x => x !== undefined) as string[])); },
     code(c) { io.exit = c; },
@@ -31,7 +31,8 @@ export function makeIO(stdin: string[]): IO {
 }
 
 export function emptyCtx(user = 'root'): ExecCtx {
-  return { cwd: '/', user, env: { USER: user, HOME: user === 'root' ? '/root' : `/home/${user}`, SHELL: '/bin/bash', HOSTNAME: '' } };
+  const home = user === 'root' ? '/root' : `/home/${user}`;
+  return { cwd: home, user, env: { USER: user, HOME: home, SHELL: '/bin/bash', HOSTNAME: '', PWD: home } };
 }
 
 // ---------------- tokenization ----------------
@@ -50,7 +51,7 @@ function tokenize(line: string): string[] {
 }
 
 // split top-level on && / ; (NOT on | — pipes are handled per-segment by parseSegment)
-type ChainOp = '&&' | ';';
+type ChainOp = '&&' | '||' | ';';
 function splitChain(line: string): { op: ChainOp | null; seg: string }[] {
   const segs: { op: ChainOp | null; seg: string }[] = [];
   let cur = '', q: string | null = null, lastOp: ChainOp | null = null;
@@ -58,6 +59,7 @@ function splitChain(line: string): { op: ChainOp | null; seg: string }[] {
     const c = line[i];
     if (q) { cur += c; if (c === q) q = null; continue; }
     if (c === '"' || c === "'") { q = c; cur += c; continue; }
+    if (c === '|' && line[i + 1] === '|') { segs.push({ op: lastOp, seg: cur }); lastOp = '||'; cur = ''; i++; continue; }
     if (c === '&' && line[i + 1] === '&') { segs.push({ op: lastOp, seg: cur }); lastOp = '&&'; cur = ''; i++; continue; }
     if (c === ';') { segs.push({ op: lastOp, seg: cur }); lastOp = ';'; cur = ''; continue; }
     cur += c;
@@ -148,7 +150,7 @@ const SPECS = {
   cp: F({ a: { long: '--archive' }, r: { long: '--recursive' }, R: {}, p: { long: '--preserve' }, i: {}, f: {} }),
   rm: F({ r: { long: '--recursive' }, R: {}, f: { long: '--force' } }),
   ln: F({ s: { long: '--symbolic' }, f: {} }),
-  ls: F({ l: { long: '--all' }, a: { long: '--all' }, A: {}, Z: { long: '--context' }, d: { long: '--directory' }, R: { long: '--recursive' }, h: {} }),
+  ls: F({ l: { long: '--all' }, a: { long: '--all' }, A: {}, Z: { long: '--context' }, d: { long: '--directory' }, R: { long: '--recursive' }, h: {}, i: {} }),
   grep: F({ i: { long: '--ignore-case' }, v: { long: '--invert-match' }, r: { long: '--recursive' }, R: {}, E: { long: '--extended-regexp' }, n: { long: '--line-number' }, c: { long: '--count' }, q: { long: '--quiet' }, w: { long: '--word-regexp' }, F: { long: '--fixed-strings' }, A: { arg: true }, B: { arg: true } }),
   tar: F({ c: {}, x: {}, t: {}, z: {}, j: {}, J: {}, v: {}, f: { arg: true }, C: { arg: true }, p: {} }),
   head: F({ n: { arg: true, long: '--lines' } }),
@@ -161,6 +163,8 @@ const SPECS = {
   passwd: F({ S: { long: '--status' }, l: { long: '--lock' }, u: { long: '--unlock' }, d: {} }),
   setfacl: F({ m: { arg: true, long: '--modify' }, x: { arg: true, long: '--remove' }, b: { long: '--remove-all' }, d: { long: '--default' }, R: { long: '--recursive' }, k: {} }),
   mkdir: F({ p: { long: '--parents' } }),
+  rmdir: F({ p: {} }),
+  cat: F({ n: {} }),
   mkfs: F({ t: { arg: true, long: '--type' }, L: { arg: true } }),
   mount: F({ a: { long: '--all' }, t: { arg: true, long: '--types' }, o: { arg: true, long: '--options' }, r: {}, remount: {} }),
   lvcreate: F({ L: { arg: true, long: '--size' }, l: { arg: true, long: '--extents' }, n: { arg: true, long: '--name' }, y: {} }),
@@ -185,8 +189,10 @@ export function execLine(vm: RhelVM, line: string, ctx: ExecCtx): ExecResult {
   line = line.replace(/\u0000SQ(\d+)\u0000/g, (_m, i) => sqMask[Number(i)]);
   const chain = splitChain(line.trim());
   let ok = true;
+  let lastExit = 0;
   for (const c of chain) {
     if (c.op === '&&' && !ok) continue;
+    if (c.op === '||' && ok) continue;
     const { parts, redirects } = parseSegment(c.seg);
     if (!parts.length || !parts[0].length) continue;
     let stdin: string[] = [];
@@ -195,14 +201,21 @@ export function execLine(vm: RhelVM, line: string, ctx: ExecCtx): ExecResult {
     let shownErr: string[] = [];
     for (let i = 0; i < parts.length; i++) {
       const io = makeIO(stdin);
-      runSingle(vm, parts[i], io, ctx, result);
+      runSingle(vm, parts[i], io, ctx, result, lastExit);
       // apply redirects for this pipeline segment
       for (const red of redirects[i]) {
         if (red.target === '__merge__') continue;
-        const target = resolvePath(vm, red.target, ctx.cwd);
+        const target = resolvePath(vm, expandTilde(vm, red.target, ctx), ctx.cwd);
+        const parent = target === '/' ? '/' : parentOf(target);
+        if (!getFile(vm, parent)) {
+          io.err(`bash: ${red.target}: No such file or directory`);
+          io.code(1);
+          ok = false;
+          continue;
+        }
         const data = red.stream === 'err' ? io.stderr : red.stream === 'both' ? [...io.stdout, ...io.stderr] : io.stdout;
         const prev = red.mode === '>>' ? (getFile(vm, target)?.content ?? '') : '';
-        writeFile(vm, target, prev + data.join('\n') + '\n');
+        writeFile(vm, target, prev + data.join('\n') + (io.noFinalNewline ? '' : '\n'));
       }
       const redirectedOut = redirects[i].some(r => r.stream !== 'err' && r.target !== '__merge__');
       const redirectedErr = redirects[i].some(r => r.stream === 'err' || r.stream === 'both');
@@ -214,14 +227,15 @@ export function execLine(vm: RhelVM, line: string, ctx: ExecCtx): ExecResult {
     }
     result.stdout.push(...shownOut);
     result.stderr.push(...shownErr);
-    result.code = ok ? 0 : (result.code || 1);
+    lastExit = ok ? 0 : 1;
+    result.code = lastExit;
     if (result.editor || result.rebooted) break;
   }
   ctx.env.USER = ctx.user;
   return result;
 }
 
-function runSingle(vm: RhelVM, toks: string[], io: IO, ctx: ExecCtx, result: ExecResult): void {
+function runSingle(vm: RhelVM, toks: string[], io: IO, ctx: ExecCtx, result: ExecResult, lastExit = 0): void {
   if (!toks.length) return;
   const first = toks[0];
   // bash-style comments: `# …` lines are no-ops
@@ -240,14 +254,55 @@ function runSingle(vm: RhelVM, toks: string[], io: IO, ctx: ExecCtx, result: Exe
   if (!handler) {
     io.err(`bash: ${toks[0]}: command not found...`); io.code(127); return;
   }
-  const args = toks.slice(1);
-  // expand env vars and $(…) command substitution in args
-  const expanded = args.map(a => expandVars(a, ctx, vm, io, result));  handler(vm, expanded, io, { ...ctx, user }, result);
+  let args = toks.slice(1);
+  // expand env vars, $?, tilde and $(…) command substitution in args
+  args = args.map(a => expandTilde(vm, expandVars(a, ctx, vm, lastExit), ctx));
+  // glob expansion for path-taking commands (bash expands only when matches exist)
+  args = expandGlobs(vm, cmd, args, ctx);
+  // pass the real ctx when user is unchanged so cwd/env mutations persist
+  const hctx: ExecCtx = user === ctx.user ? ctx : { ...ctx, user };
+  handler(vm, args, io, hctx, result);
 }
 
-/** Expand $VAR (positional params like $1/$# are left intact). */
-function expandVars(a: string, ctx: ExecCtx, vm: RhelVM, io: IO, result: ExecResult): string {
-  return a.replace(/\$\?/g, '0').replace(/\$\{(USER|HOME|SHELL|PATH|PWD|HOSTNAME|EUID|UID)\}/g, (_m0, v) => v === 'HOSTNAME' ? vm.hostname : ctx.env[v] ?? '').replace(/\$(USER|HOME|SHELL|PATH|PWD|HOSTNAME|EUID|UID)\b/g, (_m1, v) => v === 'HOSTNAME' ? vm.hostname : ctx.env[v] ?? '');
+/** Expand $VAR and $? (positional params like $1/$# are left intact). */
+function expandVars(a: string, ctx: ExecCtx, vm: RhelVM, lastExit: number): string {
+  return a.replace(/\$\?/g, String(lastExit))
+    .replace(/\$\{(USER|HOME|SHELL|PATH|PWD|OLDPWD|HOSTNAME|EUID|UID)\}/g, (_m0, v) => v === 'HOSTNAME' ? vm.hostname : ctx.env[v] ?? '')
+    .replace(/\$(USER|HOME|SHELL|PATH|PWD|OLDPWD|HOSTNAME|EUID|UID)\b/g, (_m1, v) => v === 'HOSTNAME' ? vm.hostname : ctx.env[v] ?? '')
+    // arbitrary exported/set variables; positional params like $1/$# stay intact
+    .replace(/\$\{([A-Za-z_]\w*)\}/g, (_m2, v) => ctx.env[v] ?? '')
+    .replace(/\$([A-Za-z_]\w*)\b/g, (_m3, v) => ctx.env[v] ?? '');
+}
+
+/** Expand ~ and ~user like bash (arg-level). */
+function expandTilde(vm: RhelVM, a: string, ctx: ExecCtx): string {
+  const home = ctx.env.HOME ?? (ctx.user === 'root' ? '/root' : `/home/${ctx.user}`);
+  if (a === '~') return home;
+  if (a.startsWith('~/')) return home + a.slice(1);
+  const m = a.match(/^~([\w.-]+)(\/.*)?$/);
+  if (m && vm.users[m[1]]) return vm.users[m[1]].home + (m[2] ?? '');
+  return a;
+}
+
+/** Commands whose file arguments get shell glob expansion. */
+const GLOB_CMDS = new Set(['ls', 'cat', 'rm', 'cp', 'mv', 'touch', 'mkdir', 'rmdir', 'head', 'tail', 'wc', 'chmod', 'chown', 'stat']);
+function expandGlobs(vm: RhelVM, cmd: string, args: string[], ctx: ExecCtx): string[] {
+  if (!args.length || !GLOB_CMDS.has(cmd)) return args;
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith('-') || !/[*?]/.test(a)) { out.push(a); continue; }
+    const slash = a.lastIndexOf('/');
+    const dirPart = slash >= 0 ? a.slice(0, slash) : '';
+    const pat = slash >= 0 ? a.slice(slash + 1) : a;
+    const base = dirPart ? resolvePath(vm, dirPart, ctx.cwd) : ctx.cwd;
+    const entries = Object.keys(vm.files).filter(k => parentOf(k) === base).map(k => basename(k));
+    const re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+    const matches = entries.filter(e => re.test(e)).sort();
+    if (matches.length) matches.forEach(m => out.push(dirPart ? dirPart + '/' + m : m));
+    else out.push(a);
+  }
+  return out;
 }
 
 function runSubstitution(inner: string, ctx: ExecCtx, vm: RhelVM, result: ExecResult): string {
@@ -317,43 +372,62 @@ type Handler = (vm: RhelVM, args: string[], io: IO, ctx: ExecCtx, result: ExecRe
 
 const HANDLERS: Record<string, Handler> = {
   // ---------- navigation / files ----------
-  pwd: (vm, _a, io, ctx) => io.out(resolvePath(vm, '.', ctx.cwd) === '/' ? '/' : ctx.cwd),
+  pwd: (_vm, _a, io, ctx) => io.out(ctx.cwd),
   cd: (vm, args, io, ctx) => {
-    const target = args[0] ?? (ctx.user === 'root' ? '/root' : ctx.env.HOME);
+    const raw = args[0] ?? '';
+    const home = ctx.env.HOME ?? (ctx.user === 'root' ? '/root' : `/home/${ctx.user}`);
+    let target = raw || home;
+    if (target === '-') {
+      const old = ctx.env.OLDPWD;
+      if (!old) { io.err('bash: cd: OLDPWD not set'); io.code(1); return; }
+      ctx.env.OLDPWD = ctx.cwd;
+      ctx.cwd = old; ctx.env.PWD = old;
+      io.out(old);
+      return;
+    }
+    if (target === '~') target = home;
+    else if (target.startsWith('~/')) target = home + target.slice(1);
+    else if (target.startsWith('~')) { const m = target.match(/^~([\w.-]+)(\/.*)?$/); if (m && vm.users[m[1]]) target = vm.users[m[1]].home + (m[2] ?? ''); }
     const p = resolvePath(vm, target, ctx.cwd);
-    const f = vm.files[p];
-    if (!f) { io.err(`cd: ${target}: No such file or directory`); io.code(1); return; }
-    if (f.type !== 'dir') { io.err(`cd: ${target}: Not a directory`); io.code(1); return; }
+    const f = getFile(vm, p);
+    if (!f) { io.err(`bash: cd: ${raw || target}: No such file or directory`); io.code(1); return; }
+    if (f.type !== 'dir') { io.err(`bash: cd: ${raw || target}: Not a directory`); io.code(1); return; }
+    ctx.env.OLDPWD = ctx.cwd;
     ctx.cwd = p;
+    ctx.env.PWD = p;
   },
   ls: (vm, args, io, ctx) => {
     const { f, pos } = parseFlags(args, SPECS.ls);
     const paths = pos.length ? pos : ['.'];
     const lines: string[] = [];
+    const inodeOf = (path: string) => { let h = 7; for (const c of path) h = (h * 31 + c.charCodeAt(0)) % 99999989; return h + 131072; };
     for (const raw of paths) {
       const p = resolvePath(vm, raw, ctx.cwd);
       const file = getFile(vm, p);
       if (!file) { io.err(`ls: cannot access '${raw}': No such file or directory`); io.code(2); continue; }
       if (file.type === 'dir' && !f.d) {
-        let entries = Object.entries(vm.files).filter(([k]) => parentOf(k) === p && k !== p).map(([k]) => k);
+        let entries = Object.keys(vm.files).filter(k => parentOf(k) === p && k !== p);
         if (!f.a && !f.A) entries = entries.filter(k => !basename(k).startsWith('.'));
         entries.sort();
         if (f.l || f.Z) {
           lines.push(`total ${entries.length}`);
-          for (const e of entries) { const ef = vm.files[e]; lines.push(lsLine(vm, ef, e, !!f.Z)); }
-        } else entries.forEach(e => lines.push(basename(e)));
-      } else lines.push(f.l || f.Z ? lsLine(vm, file, p, !!f.Z) : basename(p));
+          for (const e of entries) { const ef = vm.files[e]; lines.push((f.i ? inodeOf(e) + ' ' : '') + lsLine(vm, ef, e, !!f.Z, !!f.h)); }
+        } else entries.forEach(e => lines.push(f.i ? `${inodeOf(e)} ${basename(e)}` : basename(e)));
+      } else lines.push(f.l || f.Z ? (f.i ? inodeOf(p) + ' ' : '') + lsLine(vm, file, p, !!f.Z, !!f.h) : f.i ? `${inodeOf(p)} ${basename(p)}` : basename(p));
     }
     io.out(...lines);
   },
   cat: (vm, args, io, ctx) => {
-    if (!args.length) { io.err('cat: missing operand'); io.code(1); return; }
-    for (const a of args) {
+    const { f, pos } = parseFlags(args, SPECS.cat);
+    if (!pos.length) { io.err('cat: missing operand'); io.code(1); return; }
+    for (const a of pos) {
       const p = resolvePath(vm, a, ctx.cwd);
-      const f = getFile(vm, p);
-      if (!f) { io.err(`cat: ${a}: No such file or directory`); io.code(1); continue; }
-      if (f.type === 'dir') { io.err(`cat: ${a}: Is a directory`); io.code(1); continue; }
-      io.out(...(f.content ?? '').split('\n').slice(0, -1));
+      const file = getFile(vm, p);
+      if (!file) { io.err(`cat: ${a}: No such file or directory`); io.code(1); continue; }
+      if (file.type === 'dir') { io.err(`cat: ${a}: Is a directory`); io.code(1); continue; }
+      const lines = (file.content ?? '').split('\n').slice(0, -1);
+      if (f.n) io.out(...lines.map((l, i) => `${i + 1}\t${l}`));
+      else io.out(...lines);
     }
   },
   echo: (vm, args, io, ctx) => {
@@ -366,7 +440,7 @@ const HANDLERS: Record<string, Handler> = {
     }
     let text = rest.join(' ');
     if (flags.e) text = text.replace(/\\n/g, '\n').replace(/\\t/g, '\t');
-    if (flags.n) io.out(text); // caller adds the newline
+    if (flags.n) { io.out(text); io.noFinalNewline = true; } // caller must NOT add the newline
     else io.out(...text.split('\n'));
   },  touch: (vm, args, io, ctx) => {
     if (!args.length) { io.err('touch: missing file operand'); io.code(1); return; }
@@ -383,7 +457,12 @@ const HANDLERS: Record<string, Handler> = {
     if (!pos.length) { io.err('mkdir: missing operand'); io.code(1); return; }
     for (const a of pos) {
       const p = resolvePath(vm, a, ctx.cwd);
-      if (getFile(vm, p)) { io.err(`mkdir: cannot create directory '${a}': File exists`); io.code(1); continue; }
+      const existing = getFile(vm, p);
+      if (existing) {
+        // POSIX: mkdir -p silently succeeds (exit 0) on an existing directory
+        if (existing.type === 'dir' && f.p) continue;
+        io.err(`mkdir: cannot create directory '${a}': File exists`); io.code(1); continue;
+      }
       if (f.p) { ensureParents(vm, p + '/x'); vm.files[p] = { type: 'dir', owner: ctx.user, group: groupOfUser(vm, ctx.user), mode: 0o777 & ~vm.umask & ~0o011 | 0o011, selinux: defaultCtxFor(vm, p) }; vm.files[p]!.mode = 0o755 & ~vm.umask | 0o111; }
       else if (!vm.files[parentOf(p)]) { io.err(`mkdir: cannot create directory '${a}': No such file or directory`); io.code(1); continue; }
       else vm.files[p] = { type: 'dir', owner: ctx.user, group: groupOfUser(vm, ctx.user), mode: (0o777 & ~vm.umask | 0o111), selinux: defaultCtxFor(vm, p) };
@@ -455,6 +534,132 @@ const HANDLERS: Record<string, Handler> = {
     const p = resolvePath(vm, args[0], ctx.cwd);
     writeFile(vm, p, io.stdin.join('\n') + '\n', { selinux: defaultCtxFor(vm, p) });
     io.out(...io.stdin);
+  },
+  rmdir: (vm, args, io, ctx) => {
+    const { f, pos } = parseFlags(args, SPECS.rmdir);
+    if (!pos.length) { io.err('rmdir: missing operand'); io.code(1); return; }
+    for (const a of pos) {
+      const p = resolvePath(vm, a, ctx.cwd);
+      const file = getFile(vm, p);
+      if (!file) { io.err(`rmdir: failed to remove '${a}': No such file or directory`); io.code(1); continue; }
+      if (file.type !== 'dir') { io.err(`rmdir: failed to remove '${a}': Not a directory`); io.code(1); continue; }
+      if (Object.keys(vm.files).some(k => k !== p && k.startsWith(p + '/'))) { io.err(`rmdir: failed to remove '${a}': Directory not empty`); io.code(1); continue; }
+      delete vm.files[p];
+      if (f.p) {
+        // -p walks up removing empty parents (stops at / or a non-empty dir)
+        let q = p;
+        for (;;) {
+          const par = parentOf(q);
+          if (par === '/' || !par) break;
+          if (!getFile(vm, par)) break;
+          if (Object.keys(vm.files).some(k => k !== par && k.startsWith(par + '/'))) break;
+          delete vm.files[par];
+          q = par;
+        }
+      }
+    }
+  },
+  printf: (_vm, args, io) => {
+    if (!args.length) { io.err('printf: usage: printf FORMAT [ARGUMENT]...'); io.code(1); return; }
+    const fmt = args[0];
+    let out = '';
+    let ai = 1;
+    for (let i = 0; i < fmt.length; i++) {
+      const c = fmt[i];
+      if (c === '\\' && i + 1 < fmt.length) {
+        const n = fmt[i + 1];
+        if (n === 'n') out += '\n';
+        else if (n === 't') out += '\t';
+        else if (n === '\\') out += '\\';
+        else out += c + n;
+        i++;
+      } else if (c === '%' && i + 1 < fmt.length) {
+        const n = fmt[i + 1];
+        if (n === 's') out += args[ai++] ?? '';
+        else if (n === 'd') out += String(parseInt(args[ai++] ?? '0') || 0);
+        else if (n === '%') out += '%';
+        else out += '%' + n;
+        i++;
+      } else out += c;
+    }
+    // printf does NOT append a trailing newline
+    const lines = out.split('\n');
+    if (lines[lines.length - 1] === '') lines.pop();
+    io.out(...lines);
+  },
+  tr: (_vm, args, io) => {
+    const setArg = (str: string) => {
+      let out2 = '';
+      for (let i = 0; i < str.length; i++) {
+        if (str[i + 1] === '-' && str[i + 2] !== undefined && str.charCodeAt(i) <= str.charCodeAt(i + 2)) {
+          for (let c = str.charCodeAt(i); c <= str.charCodeAt(i + 2); c++) out2 += String.fromCharCode(c);
+          i += 2;
+        } else out2 += str[i];
+      }
+      return out2;
+    };
+    const del = args.includes('-d');
+    const sets = args.filter(a => a !== '-d');
+    if (!sets.length) { io.err('usage: tr [-c] [-ds] STRING1 [STRING2]'); io.code(2); return; }
+    if (del) {
+      const dels = new Set(setArg(sets[0]).split(''));
+      io.out(...io.stdin.join('\n').split('').filter(ch => !dels.has(ch)).join('').split('\n'));
+      return;
+    }
+    const s1 = setArg(sets[0] ?? '');
+    const s2 = setArg(sets[1] ?? '');
+    const map: Record<string, string> = {};
+    for (let i = 0; i < s1.length; i++) map[s1[i]] = s2[i] ?? s2[s2.length - 1] ?? '';
+    io.out(...io.stdin.join('\n').split('').map(ch => map[ch] ?? ch).join('').split('\n'));
+  },
+  basename: (_vm, args, io) => {
+    if (!args[0]) { io.err('basename: missing operand'); io.code(1); return; }
+    const b = args[0].replace(/\/+$/, '');
+    if (!b) { io.out('/'); return; }
+    let name = b.split('/').pop() ?? '/';
+    if (args[1] && name.endsWith(args[1])) name = name.slice(0, name.length - args[1].length);
+    io.out(name || '/');
+  },
+  dirname: (_vm, args, io) => {
+    if (!args[0]) { io.err('dirname: missing operand'); io.code(1); return; }
+    const b = args[0].replace(/\/+$/, '') || '/';
+    const i = b.lastIndexOf('/');
+    io.out(i <= 0 ? '/' : b.slice(0, i) || '/');
+  },
+  realpath: (vm, args, io, ctx) => {
+    if (!args[0]) { io.err('realpath: missing operand'); io.code(1); return; }
+    const p = resolvePath(vm, expandTilde(vm, args[0], ctx), ctx.cwd);
+    if (!getFile(vm, p)) { io.err(`realpath: ${args[0]}: No such file or directory`); io.code(1); return; }
+    io.out(p);
+  },
+  env: (vm, _a, io, ctx) => {
+    const entries = { ...ctx.env, HOSTNAME: vm.hostname, _: '/usr/bin/env' };
+    io.out(...Object.entries(entries).map(([k, v]) => `${k}=${v}`).sort());
+  },
+  export: (_vm, args, io, ctx) => {
+    if (!args.length) { io.out(...Object.entries(ctx.env).map(([k, v]) => `export ${k}="${v}"`).sort()); return; }
+    for (const a of args) {
+      const m = a.match(/^([A-Za-z_]\w*)=(.*)$/);
+      if (m) ctx.env[m[1]] = m[2];
+      else if (!/^[A-Za-z_]\w*$/.test(a)) { io.err(`export: \`${a}': not a valid identifier`); io.code(1); }
+    }
+  },
+  true: (_vm, _a, io) => io.code(0),
+  false: (_vm, _a, io) => io.code(1),
+  type: (_vm, args, io) => {
+    const BUILTINS = new Set(['cd', 'pwd', 'echo', 'type', 'true', 'false', 'export', 'history', 'alias', 'source', 'umask']);
+    for (const a of args) {
+      if (BUILTINS.has(a)) io.out(`${a} is a shell builtin`);
+      else if (CMD_ALIAS[a]) io.out(`${a} is aliased to \`${CMD_ALIAS[a]}'`);
+      else if (HANDLERS[a]) io.out(`${a} is /usr/bin/${a}`);
+      else { io.err(`bash: type: ${a}: not found`); io.code(1); }
+    }
+  },
+  uname: (vm, args, io) => {
+    const k = '6.12.0-0.el10.x86_64';
+    if (args.includes('-a')) io.out(`Linux ${vm.hostname} ${k} #1 SMP PREEMPT_DYNAMIC Mon Jan 1 09:00:00 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux`);
+    else if (args.includes('-r')) io.out(k);
+    else io.out('Linux');
   },
   clear: (_vm, _a, _io, _ctx, result) => { result.cleared = true; },
   history: (_vm, _a, io) => io.out('(command history available in this terminal via ↑/↓)'),
@@ -1753,12 +1958,15 @@ function collectPaths(vm: RhelVM, p: string, recursive: boolean): string[] {
   if (!recursive || f.type !== 'dir') return [p];
   return Object.keys(vm.files).filter(k => k === p || k.startsWith(p + '/'));
 }
-function lsLine(vm: RhelVM, f: VFile, path: string, withCtx: boolean): string {
+function lsLine(vm: RhelVM, f: VFile, path: string, withCtx: boolean, human = false): string {
   const owner = f.owner ?? 'root';
   const grp = f.group ?? 'root';
   const size = f.type === 'dir' ? 4096 : (f.content?.length ?? 0);
+  const sizeStr = human
+    ? (size >= 1048576 ? (size / 1048576).toFixed(1) + 'M' : size >= 1024 ? (size / 1024).toFixed(size % 1024 ? 1 : 0) + 'K' : String(size))
+    : String(size);
   const links = String(f.hardlinks ?? 1);
-  const base = `${modeString(f.mode, f.type)} ${'.'.repeat(1)}${links.padStart(2)} ${owner.padEnd(8)} ${grp.padEnd(8)} ${String(size).padStart(7)} Nov 30 09:00 ${basename(path)}`;
+  const base = `${modeString(f.mode, f.type)} ${'.'.repeat(1)}${links.padStart(2)} ${owner.padEnd(8)} ${grp.padEnd(8)} ${sizeStr.padStart(7)} Nov 30 09:00 ${basename(path)}`;
   return withCtx ? `${(f.selinux ?? 'unlabeled_t:s0').padEnd(28)} ${base}` : base;
 }
 function applySym(mode: number, who: 'u' | 'g' | 'o', op: string, bits: number, clause: string): number {

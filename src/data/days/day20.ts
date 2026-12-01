@@ -595,6 +595,38 @@ const module1: Module = {
   slides: [s1, s2],
   examples: [e1],
   labs: [],
+  warmups: [
+    {
+      id: 'd20m1w1', kind: 'build',
+      prompt: 'Capstone drill: build the ONE line that prepares /dev/vg_exam/swaplv as swap space and activates it immediately. (Persistence still needs its own /etc/fstab line — this is the runtime half.)',
+      tiles: ['mkswap', '/dev/vg_exam/swaplv', '&&', 'swapon', '/dev/vg_exam/swaplv'],
+      answer: ['mkswap', '/dev/vg_exam/swaplv', '&&', 'swapon', '/dev/vg_exam/swaplv'],
+      distractors: ['mkfs.xfs', 'mount', 'swapoff', '/etc/fstab'],
+      explain: '`mkswap` writes the swap signature onto the logical volume and `swapon` activates it right away; `&&` prevents activating a volume that was never formatted. `mkfs.xfs` would destroy the swap signature, and the reboot half of the task still needs `swap` in /etc/fstab.',
+    },
+    {
+      id: 'd20m1w2', kind: 'missing',
+      prompt: 'Mock task: add the EXISTING user andrew to the SUPPLEMENTARY group developers without touching his other groups. Complete the command.',
+      broken: 'usermod [ ___ ] developers andrew',
+      options: ['-aG', '-G', '-g', '-a', '-r'],
+      explain: '`-aG` APPENDS andrew to developers while keeping his existing supplementary groups; bare `-G` REPLACES the whole supplementary list — the classic way an examinee accidentally strips `wheel` and locks out sudo. `-g` changes the PRIMARY group instead.',
+    },
+    {
+      id: 'd20m1w3', kind: 'mistake',
+      prompt: 'Mock task: grant user dana full sudo rights without a password, the way the grader expects it configured. One of these two commands is the wrong approach — tap it.',
+      badCmd: 'echo "dana ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers\nvisudo -c',
+      answerLine: 'echo "dana ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers',
+      explain: 'Editing /etc/sudoers directly is the discouraged path — future package updates can overwrite it and a typo locks out ALL sudo. The exam-safe answer is a drop-in file: `echo "dana ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/dana`, which is parsed automatically and validated by `visudo -c`.',
+    },
+    {
+      id: 'd20m1w4', kind: 'chain',
+      prompt: 'Mock task, one line: add a PERMANENT firewalld rule for TCP 3306, make it live on the running system, then confirm the port list — the exact persist-then-verify pattern every mock task is graded on.',
+      tiles: ['firewall-cmd', '--permanent', '--add-port=3306/tcp', '&&', 'firewall-cmd', '--reload', '&&', 'firewall-cmd', '--list-ports'],
+      answer: ['firewall-cmd', '--permanent', '--add-port=3306/tcp', '&&', 'firewall-cmd', '--reload', '&&', 'firewall-cmd', '--list-ports'],
+      distractors: ['--add-service=mysql', '--runtime-to-permanent', '--get-services', '||'],
+      explain: '`--permanent` writes to disk (the reboot check), `--reload` makes it live now (the function check), and `--list-ports` proves both. `--add-service=mysql` would open the port via a service definition — fine in production, but the task asked for the PORT. `--runtime-to-permanent` copies runtime rules wholesale instead of adding the one requested.',
+    },
+  ],
 };
 
 export const day20: Day = {

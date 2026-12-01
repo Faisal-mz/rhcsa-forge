@@ -486,8 +486,76 @@ const b8: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd2m1', title: 'grep & Regular Expressions', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd2m2', title: 'File Ops, Links & tar', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6, lab7] },
+  { id: 'd2m1', title: 'grep & Regular Expressions', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd2m1w1', kind: 'build',
+        prompt: 'Build the command that prints ONLY the number of lines in /var/log/secure that mention sshd.',
+        tiles: ['grep', '-c', 'sshd', '/var/log/secure'],
+        answer: ['grep', '-c', 'sshd', '/var/log/secure'],
+        distractors: ['-n', '-i', '-v', '-q'],
+        explain: '`-c` counts matching LINES — a line containing sshd twice still counts once. `-n` would show line numbers instead, and `-v` would invert the match.',
+      },
+      {
+        id: 'd2m1w2', kind: 'chain',
+        prompt: 'In ONE line: write every line of /root/events.log that does NOT contain DEBUG into /root/clean.log, then print /root/clean.log to check your work — but only if the grep succeeded.',
+        tiles: ['grep', '-v', 'DEBUG', '/root/events.log', '>', '/root/clean.log', '&&', 'cat', '/root/clean.log'],
+        answer: ['grep', '-v', 'DEBUG', '/root/events.log', '>', '/root/clean.log', '&&', 'cat', '/root/clean.log'],
+        distractors: ['-i', '>>', ';', 'wc -l'],
+        explain: '`-v` inverts the match, so DEBUG lines are filtered out while everything else flows into /root/clean.log. `&&` means cat only runs after grep exits 0.',
+      },
+      {
+        id: 'd2m1w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'The task: from /root/data/accounts.txt save ONLY the lines that START with "user" into /root/user-lines.txt. One of these commands also grabs "note: user3 pending approval" — tap it.',
+        badCmd: "grep 'user' /root/data/accounts.txt > /root/user-lines.txt\ngrep '^user' /root/data/accounts.txt > /root/user-lines.txt",
+        answerLine: "grep 'user' /root/data/accounts.txt > /root/user-lines.txt",
+        answer: [],
+        explain: 'Without the `^` anchor, "user" matches anywhere in the line — including the middle of "note: user3 pending approval". `^user` pins the match to the start of each line.',
+      },
+      {
+        id: 'd2m1w4', kind: 'missing',
+        prompt: 'Complete the command so it matches ERROR, error, and Error alike when scanning /root/practice/app.log.',
+        broken: "grep [ ___ ] 'ERROR' /root/practice/app.log > /root/errors.txt",
+        options: ['-i', '-v', '-c', '-q', '-l'],
+        explain: '`-i` makes the match case-insensitive, catching both the uppercase ERROR and lowercase error lines. `-v` would exclude them and `-c` would print just a count instead of the lines.',
+      },
+    ] },
+  { id: 'd2m2', title: 'File Ops, Links & tar', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6, lab7],
+    warmups: [
+      {
+        id: 'd2m2w1', kind: 'build',
+        prompt: 'Build the copy that preserves mode, ownership AND timestamps: copy /etc/chrony.conf into /root/ exactly as it is.',
+        tiles: ['cp', '-a', '/etc/chrony.conf', '/root/'],
+        answer: ['cp', '-a', '/etc/chrony.conf', '/root/'],
+        distractors: ['mv', '-r', 'ln', '-v'],
+        explain: '`cp -a` (archive) preserves mode, owner and timestamps. Plain cp creates the copy with YOUR umask and YOU as owner — exam graders check both attributes.',
+      },
+      {
+        id: 'd2m2w2', kind: 'chain',
+        prompt: 'In ONE line: create /root/backups if it is missing, then produce a gzip-compressed archive of /etc/ssh named /root/backups/ssh.tar.gz.',
+        tiles: ['mkdir', '-p', '/root/backups', '&&', 'tar', '-czf', '/root/backups/ssh.tar.gz', '/etc/ssh'],
+        answer: ['mkdir', '-p', '/root/backups', '&&', 'tar', '-czf', '/root/backups/ssh.tar.gz', '/etc/ssh'],
+        distractors: ['-xzf', '-tjf', ';', '-C'],
+        explain: 'c=create, z=gzip, f=archive-file. `&&` guarantees tar runs only after the directory exists, because tar will not create the archive\'s parent directory itself.',
+      },
+      {
+        id: 'd2m2w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'You need the nested directory /srv/web/staging created in one command. One of these lines fails when /srv/web does not exist yet — tap it.',
+        badCmd: 'mkdir /srv/web/staging\nmkdir -p /srv/web/staging',
+        answerLine: 'mkdir /srv/web/staging',
+        answer: [],
+        explain: 'Without `-p`, mkdir refuses with "No such file or directory" when a parent is missing. `-p` creates every missing level of the path in one shot.',
+      },
+      {
+        id: 'd2m2w4', kind: 'missing',
+        prompt: 'Complete the command so the archive is unpacked into the already-existing directory /tmp/restore — not your current directory.',
+        broken: 'tar -xzf /root/backups/ssh.tar.gz [ ___ ] /tmp/restore',
+        options: ['-C', '-c', '-x', '-v', '-z'],
+        explain: '`-C DIR` chooses the extraction destination (it must already exist). Without it, tar unpacks into your CURRENT directory, scattering files where the grader never looks.',
+      },
+    ] },
 ];
 
 export const day02: Day = {

@@ -434,8 +434,76 @@ const b8: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd4m1', title: 'Users & Groups', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab4, lab5] },
-  { id: 'd4m2', title: 'Password Aging & sudo', slides: [s2a, s2b], examples: [e2], labs: [lab6, lab7, lab8] },
+  { id: 'd4m1', title: 'Users & Groups', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab4, lab5],
+    warmups: [
+      {
+        id: 'd4m1w1', kind: 'build',
+        prompt: 'Build the command that creates the service account svc-backup with shell /sbin/nologin and the comment "Backup service".',
+        tiles: ['useradd', '-s', '/sbin/nologin', '-c', '"Backup service"', 'svc-backup'],
+        answer: ['useradd', '-s', '/sbin/nologin', '-c', '"Backup service"', 'svc-backup'],
+        distractors: ['/bin/bash', '-aG', 'usermod', '-r'],
+        explain: '`-s` sets the login shell; /sbin/nologin lets the account exist for services but blocks interactive login. `-aG` belongs to usermod, not useradd.',
+      },
+      {
+        id: 'd4m1w2', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'hana is already a member of webteam. The task: ALSO add her to audit while keeping webteam. One command destroys a required membership — tap it.',
+        badCmd: 'usermod -G audit hana\nusermod -aG audit hana\nid hana',
+        answerLine: 'usermod -G audit hana',
+        answer: [],
+        explain: 'usermod -G REPLACES the entire supplementary group list, so hana loses webteam. The `-a` in `-aG` APPENDS instead — the classic EX200 trap.',
+      },
+      {
+        id: 'd4m1w3', kind: 'missing',
+        prompt: 'Complete the command so removing tmpguest also deletes /home/tmpguest and the mail spool.',
+        broken: 'userdel [ ___ ] tmpguest',
+        options: ['-r', '-f', '-Z', '-m'],
+        explain: '`-r` (remove) deletes the home directory and mail spool along with the account. Plain userdel leaves /home/tmpguest behind — tasks that say "and their files" fail without it.',
+      },
+      {
+        id: 'd4m1w4', kind: 'chain',
+        prompt: 'In ONE line: create group research, then create user olga with a home directory and research as her supplementary group — the group must exist before the user references it.',
+        tiles: ['groupadd', 'research', '&&', 'useradd', '-m', '-G', 'research', 'olga'],
+        answer: ['groupadd', 'research', '&&', 'useradd', '-m', '-G', 'research', 'olga'],
+        distractors: ['-aG', 'usermod', ';', '-u'],
+        explain: 'useradd -G fails if the group does not exist yet, so `&&` enforces the safe order: groupadd first, then useradd. Note `-G` is supplementary while lowercase `-g` is the primary group.',
+      },
+    ] },
+  { id: 'd4m2', title: 'Password Aging & sudo', slides: [s2a, s2b], examples: [e2], labs: [lab6, lab7, lab8],
+    warmups: [
+      {
+        id: 'd4m2w1', kind: 'build',
+        prompt: 'Build the command that forces maria to choose a new password the next time she logs in.',
+        tiles: ['chage', '-d', '0', 'maria'],
+        answer: ['chage', '-d', '0', 'maria'],
+        distractors: ['-M 0', '-E 0', 'passwd -d', '-W 0'],
+        explain: '`-d 0` sets the last-change day to 0, so the password is instantly expired and must be replaced at next login. `-M` sets the maximum age — a different knob entirely.',
+      },
+      {
+        id: 'd4m2w2', kind: 'missing',
+        prompt: 'Complete the command so maria must change her password at most every 90 days.',
+        broken: 'chage [ ___ ] 90 maria',
+        options: ['-M', '-m', '-W', '-E', '-d'],
+        explain: 'Uppercase `-M` is the MAXIMUM days between changes; lowercase `-m` is the minimum before re-changing — case matters, and `-W 90` would set a 90-day warning instead.',
+      },
+      {
+        id: 'd4m2w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'The task: grant maria passwordless sudo the exam-safe way. One of these approaches can lock sudo for EVERYONE if you mistype — tap it.',
+        badCmd: 'vim /etc/sudoers\nvisudo -f /etc/sudoers.d/maria\nvisudo -cf /etc/sudoers.d/maria',
+        answerLine: 'vim /etc/sudoers',
+        answer: [],
+        explain: 'A syntax error in /etc/sudoers breaks sudo for all users. The safe pattern is a drop file edited via `visudo -f` (syntax-checked on save) and validated with `visudo -cf`.',
+      },
+      {
+        id: 'd4m2w4', kind: 'chain',
+        prompt: 'In ONE line: write the rule "yuki ALL=(ALL) NOPASSWD: ALL" into /etc/sudoers.d/yuki, then validate that file with visudo — but only validate if the write succeeded.',
+        tiles: ['echo', '"yuki ALL=(ALL) NOPASSWD: ALL"', '>', '/etc/sudoers.d/yuki', '&&', 'visudo', '-cf', '/etc/sudoers.d/yuki'],
+        answer: ['echo', '"yuki ALL=(ALL) NOPASSWD: ALL"', '>', '/etc/sudoers.d/yuki', '&&', 'visudo', '-cf', '/etc/sudoers.d/yuki'],
+        distractors: ['>>', '-f', '%wheel', 'sudoedit'],
+        explain: '`>` creates the drop file with the rule; `&&` runs validation only after a successful write. `visudo -cf` parses the file WITHOUT editing — catching syntax errors before they lock sudo.',
+      },
+    ] },
 ];
 
 export const day04: Day = {

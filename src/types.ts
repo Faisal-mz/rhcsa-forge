@@ -48,13 +48,41 @@ export interface LabExercise {
   check: (vm: import('./engine/virtualSystem').RhelVM) => CheckResult;
 }
 
-// ---------- Modules & Days ----------
+// ---------- Quick Warm-Ups (Stage 3) ----------
+export type WarmupKind = 'build' | 'chain' | 'missing' | 'mistake';
+
+/** A concrete pre-lab mini-drill using REAL commands/flags/paths (never generic placeholders). */
+export interface Warmup {
+  id: string;
+  kind: WarmupKind;
+  /** task question shown to the learner (plain English, concrete) */
+  prompt: string;
+  /** for 'build' / 'chain': the tiles (correct ones first, distractors interleaved later) */
+  tiles?: string[];
+  /** for 'build' / 'chain': ordered correct answers (subset of tiles) */
+  answer?: string[];
+  /** for 'mistake': the exact faulty LINE inside badCmd that the learner must pick */
+  answerLine?: string;
+  /** extra decoy tiles only shown as distractors */
+  distractors?: string[];
+  /** for 'missing': the full command with [ ___ ] marking the blank */
+  broken?: string;
+  /** for 'missing': choices for the blank; answer is the correct one (put first) */
+  options?: string[];
+  /** for 'mistake': the wrong command line */
+  badCmd?: string;
+  /** short plain-English explanation shown after answering */
+  explain: string;
+}
+
 export interface Module {
   id: string;
   title: string;
   slides: Slide[];          // 1–2 per concept block
   examples: WorkedExample[];
   labs: LabExercise[];      // 2–3 hands-on tasks
+  /** 3–4 concrete warm-up drills per module (Stage 3, between Examples and Labs) */
+  warmups?: Warmup[];
 }
 
 export type TaskBuilder = (rng: import('./engine/rng').RNG) => QuizTask;

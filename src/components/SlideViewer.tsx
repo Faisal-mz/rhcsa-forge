@@ -8,6 +8,7 @@ import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import type { Slide, SlideBlock, SyntaxSeg } from '../types';
 import { Btn3D, Callout, ROLE_STYLE } from './ui';
 import RichText from './RichText';
+import { lookupGloss, glossTokenFallback, type GlossEntry } from '../data/glossary';
 import { sfxClick, sfxChime, sfxBuzz } from '../utils/sound';
 
 interface Tile { id: string; word: string; }
@@ -15,6 +16,9 @@ interface Tile { id: string; word: string; }
 const DEFAULT_HINT = 'Click any colored token to learn what it does.';
 const DUO_GREEN = '#58cc02';
 const DUO_CORAL = '#ff4b4b';
+const DUO_BLUE = '#1cb0f6';
+const DUO_GOLD = '#ffc800';
+const DUO_VIOLET = '#ce82ff';
 
 /* ---------- block renderers ---------- */
 
@@ -44,7 +48,7 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
             <tr key={i} className="border-b border-stroke last:border-b-0">
               {r.map((c, j) => (
                 <td key={j} className={`px-3 py-2 font-mono text-[13px] ${j === 0 ? 'text-text-hi font-bold' : 'text-text-mid'}`}>
-                  {c}
+                  <RichText text={c} />
                 </td>
               ))}
             </tr>
@@ -55,6 +59,47 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
   );
 }
 
+/* ---------- glossary-backed token explainer ---------- */
+
+/** Category chip color (duo palette) for a glossary hit. */
+const CAT_STYLE: Record<string, { color: string; label: string }> = {
+  command: { color: DUO_GREEN, label: 'COMMAND' },
+  flag: { color: DUO_BLUE, label: 'FLAG' },
+  combo: { color: DUO_VIOLET, label: 'COMBO' },
+  operator: { color: DUO_CORAL, label: 'OPERATOR' },
+  path: { color: DUO_GOLD, label: 'PATH' },
+  concept: { color: DUO_GOLD, label: 'CONCEPT' },
+};
+
+/**
+ * Context-aware glossary lookup for a clicked anatomy token.
+ * Candidates, in order:
+ *   a) `<cmd> <flag>` combo key (e.g. 'man -k', 'usermod -aG') when the token is a flag
+ *   b) the token itself (command word / operator symbol / flag; args use fuzzy fallback)
+ *   c) the full reconstructed command via fuzzy fallback
+ */
+function lookupAnatomyToken(segments: SyntaxSeg[], seg: SyntaxSeg): GlossEntry | null {
+  if (!['cmd', 'flag', 'arg', 'op'].includes(seg.role)) return null; // plain/comment keep the generic role explainer
+  const token = seg.text.trim();
+  if (!token) return null;
+
+  // a) flag-in-context combo: "<cmd> <flag>"
+  if (seg.role === 'flag') {
+    const cmd = segments.find(s => s.role === 'cmd')?.text?.trim().toLowerCase() ?? '';
+    if (cmd) {
+      const combo = lookupGloss(`${cmd} ${token}`);
+      if (combo) return combo;
+    }
+  }
+
+  // b) the token itself
+  const direct = seg.role === 'arg' ? glossTokenFallback(token) : lookupGloss(token);
+  if (direct) return direct;
+
+  // c) the whole command as a last resort
+  return glossTokenFallback(segments.map(s => s.text).join(' ').trim());
+}
+
 /** Interactive command anatomy: clickable colored tokens + live explainer strip. */
 function Anatomy({ segments }: { segments: SyntaxSeg[] }) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -62,7 +107,14 @@ function Anatomy({ segments }: { segments: SyntaxSeg[] }) {
   useEffect(() => { setHovered(null); setPinned(null); }, [segments]);
 
   const active = pinned ?? hovered;
-  const rs = active !== null ? (ROLE_STYLE[segments[active].role] ?? ROLE_STYLE.plain) : null;
+  const activeSeg = active !== null ? segments[active] : null;
+  const rs = activeSeg ? (ROLE_STYLE[activeSeg.role] ?? ROLE_STYLE.plain) : null;
+  const fullCmd = useMemo(() => segments.map(s => s.text).join(' ').trim(), [segments]);
+  const hit = useMemo(
+    () => (activeSeg ? lookupAnatomyToken(segments, activeSeg) : null),
+    [segments, activeSeg],
+  );
+  const cat = hit ? (CAT_STYLE[hit.category] ?? CAT_STYLE.concept) : null;
 
   return (
     <div className="my-4">
@@ -94,16 +146,59 @@ function Anatomy({ segments }: { segments: SyntaxSeg[] }) {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.15 }}
-          className="mt-2 rounded-xl border-2 border-stroke bg-surface-raised p-3 flex items-start gap-2.5"
+          className="mt-2 rounded-xl border-2 border-stroke bg-surface-raised p-3"
         >
-          {rs ? (
-            <>
-              <span className="shrink-0 text-[12px] font-black tracking-widest rounded-md px-1.5 py-0.5 mt-0.5"
-                style={{ color: rs.text, background: rs.bg, border: `1px solid ${rs.text}` }}>
-                {rs.label}
-              </span>
-              <span className="text-[13px] leading-snug text-text-mid font-bold">{rs.hint}</span>
-            </>
+          {rs && activeSeg ? (
+            hit && cat ? (
+              /* ---- glossary HIT: real explanation for this exact token in context ---- */
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono font-black text-[14px] text-text-hi">
+                    <RichText text={hit.term} />
+                  </span>
+                  <span
+                    className="shrink-0 text-[10px] font-black tracking-widest rounded-md px-1.5 py-0.5"
+                    style={{ color: cat.color, border: `1px solid ${cat.color}` }}
+                  >
+                    {cat.label}
+                  </span>
+                  <span className="text-[11px] font-bold text-text-low truncate">
+                    <RichText text={`${activeSeg.text} in ${fullCmd}`} />
+                  </span>
+                </div>
+                <span className="block text-[13px] leading-snug text-text-mid font-bold mt-1">
+                  <RichText text={hit.summary} />
+                </span>
+                {(hit.example || hit.exampleOutput) && (
+                  <pre className="term-surface m-0 mt-2 px-3 py-2.5 text-[12px] leading-relaxed whitespace-pre-wrap max-h-44 overflow-y-auto">
+                    {hit.example && (
+                      <span style={{ color: '#7ee787' }}>
+                        {'$ '}
+                        <RichText text={hit.example} />
+                      </span>
+                    )}
+                    {hit.exampleOutput && (
+                      <span style={{ color: '#9ec6d6' }}>
+                        {hit.example ? '\n' : ''}
+                        <RichText text={hit.exampleOutput} />
+                      </span>
+                    )}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              /* ---- MISS: generic role explainer, phrased with the actual token ---- */
+              <div className="flex items-start gap-2.5">
+                <span className="shrink-0 text-[12px] font-black tracking-widest rounded-md px-1.5 py-0.5 mt-0.5"
+                  style={{ color: rs.text, background: rs.bg, border: `1px solid ${rs.text}` }}>
+                  {rs.label}
+                </span>
+                <span className="text-[13px] leading-snug font-bold">
+                  <span className="text-text-hi"><RichText text={`${activeSeg.text} in ${fullCmd}`} /></span>
+                  <span className="text-text-mid"> — {rs.hint}</span>
+                </span>
+              </div>
+            )
           ) : (
             <span className="text-[13px] leading-snug text-text-low font-bold">{DEFAULT_HINT}</span>
           )}

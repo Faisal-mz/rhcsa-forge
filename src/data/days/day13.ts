@@ -424,8 +424,64 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd13m1', title: 'GPT partitions & filesystems', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd13m2', title: 'Swap & persistent mounts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd13m1', title: 'GPT partitions & filesystems', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd13m1w1', kind: 'build',
+        prompt: 'Build the parted command that creates a primary partition on /dev/vdb starting at 1MiB and ending at 2GiB.',
+        tiles: ['parted', '/dev/vdb', 'mkpart', 'primary', '1MiB', '2GiB'],
+        answer: ['parted', '/dev/vdb', 'mkpart', 'primary', '1MiB', '2GiB'],
+        distractors: ['mkfs.xfs', '+2GiB', 'size=2GiB', '/dev/vdb1'],
+        explain: '`mkpart` takes START and END offsets, not a size: 1MiB to 2GiB makes a ~2GiB partition. Starting at 1MiB keeps alignment; the node /dev/vdb1 appears after `udevadm settle`.',
+      },
+      {
+        id: 'd13m1w2', kind: 'missing',
+        prompt: 'The partition /dev/vdb1 must carry the filesystem label "data1". Complete the format command.',
+        broken: 'mkfs.xfs [ ___ ] data1 /dev/vdb1',
+        options: ['-L', '-l', '--label', '-t', '-f'],
+        explain: '`-L` stamps the LABEL at format time; verify with `blkid` (shows LABEL="data1"). Labels matter because /etc/fstab can reference the filesystem as LABEL=data1 or by UUID.',
+      },
+      {
+        id: 'd13m1w3', kind: 'mistake',
+        prompt: 'You need a GPT table on the BLANK disk /dev/vdb before partitioning. Both lines ran in order — tap the one that destroyed the system.',
+        badCmd: 'parted /dev/vdb mklabel gpt\nparted /dev/vda mklabel gpt',
+        answerLine: 'parted /dev/vda mklabel gpt',
+        explain: '`mklabel gpt` wipes the partition table and everything on the disk. /dev/vda holds the running OS — mklabel there destroys the system. Always double-check the device with `lsblk` first.',
+      },
+      {
+        id: 'd13m1w4', kind: 'chain',
+        prompt: 'In ONE line: create a partition on /dev/vdb from 1MiB to 2GiB, then format it XFS.',
+        tiles: ['parted', '/dev/vdb', 'mkpart', 'primary', '1MiB', '2GiB', '&&', 'mkfs.xfs', '/dev/vdb1'],
+        answer: ['parted', '/dev/vdb', 'mkpart', 'primary', '1MiB', '2GiB', '&&', 'mkfs.xfs', '/dev/vdb1'],
+        distractors: ['mkswap', '/dev/vdb', 'vfat', ';'],
+        explain: 'Create the partition first, then format the resulting node /dev/vdb1 — formatting /dev/vdb (the whole disk) would be wrong. In a real run insert `udevadm settle` between the two so /dev/vdb1 exists.',
+      },
+    ] },
+  { id: 'd13m2', title: 'Swap & persistent mounts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd13m2w1', kind: 'missing',
+        prompt: 'Complete the /etc/fstab line that makes the swap partition /dev/vdb1 activate on every boot.',
+        broken: 'echo "/dev/vdb1 [ ___ ] swap defaults 0 0" >> /etc/fstab',
+        options: ['none', '/swap', 'swapfile', '/dev/swap', 'auto'],
+        explain: 'For swap the mountpoint column is conventionally `none` — there is no directory to mount onto — and the fstype column is literally `swap`. Then `swapon -a` activates everything fstab declares.',
+      },
+      {
+        id: 'd13m2w2', kind: 'mistake',
+        prompt: 'Both fstab lines below were tried for the same XFS partition whose real UUID is f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f6. One boots clean; the other means EMERGENCY MODE. Tap it.',
+        badCmd: 'UUID=f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f6 /mnt/data xfs defaults 0 0\nUUID=f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f66 /mnt/data xfs defaults 0 0',
+        answerLine: 'UUID=f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f66 /mnt/data xfs defaults 0 0',
+        explain: 'One extra character means the UUID matches no device: systemd cannot resolve the source at boot and drops to emergency mode. Copy UUIDs verbatim from `blkid` and always test with `mount -a` before rebooting.',
+      },
+      {
+        id: 'd13m2w3', kind: 'chain',
+        prompt: 'In ONE line: append the fstab entry for the XFS partition (UUID f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f6 mounted at /mnt/data), then apply and test the entry immediately.',
+        tiles: ['echo', '"UUID=f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f6 /mnt/data xfs defaults 0 0"', '>>', '/etc/fstab', '&&', 'mount', '-a'],
+        answer: ['echo', '"UUID=f2a19b0c-1a2b-3c4d-9e0f-a1b2c3d4e5f6 /mnt/data xfs defaults 0 0"', '>>', '/etc/fstab', '&&', 'mount', '-a'],
+        distractors: ['>', '/mnt/data', 'systemctl daemon-reload', '|'],
+        explain: '`>>` appends so existing fstab lines survive; `mount -a` mounts everything fstab declares — silence proves the entry is correct BEFORE the grader reboots. (Run `mkdir -p /mnt/data` first in a real session.)',
+      },
+    ] },
 ];
 
 export const day13: Day = {

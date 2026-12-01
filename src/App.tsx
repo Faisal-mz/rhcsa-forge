@@ -11,6 +11,7 @@ import type { Progress, DayProgress } from './store';
 import { DAYS } from './data/curriculum';
 import type { Day } from './types';
 import { setSoundEnabled, sfxClick } from './utils/sound';
+import HighlightExplainer from './components/HighlightExplainer';
 
 type View = { t: 'dashboard' } | { t: 'day'; day: number } | { t: 'drill' } | { t: 'exam' };
 
@@ -45,8 +46,8 @@ export default function App() {
     setProgress(p => ({ ...p, xp: p.xp + amount }));
   }
 
-  const unlocked = (day: number) =>
-    progress.settings.unlockAll || day === 1 || !!progress.days[day - 1]?.completed;
+  // All days are freely accessible (beginner-friendly unlock-free path).
+  const unlocked = (_day: number) => true;
 
   function bumpDay(dayNum: number, mutate: (d: DayProgress) => void): void {
     setProgress(p => {
@@ -97,8 +98,10 @@ export default function App() {
         onStageDone={(moduleId, stage) => {
           bumpDay(dayNum, d => {
             const m = { ...(d.modules[moduleId] ?? { slides: false, examples: false, labs: [] }) };
-            const before = stage === 'slides' ? m.slides : m.examples;
-            if (stage === 'slides') m.slides = true; else m.examples = true;
+            const before = stage === 'slides' ? m.slides : stage === 'warmups' ? !!m.warmups : m.examples;
+            if (stage === 'slides') m.slides = true;
+            else if (stage === 'warmups') m.warmups = true;
+            else m.examples = true;
             d.modules[moduleId] = m;
             if (!before) addXp(10);
           });
@@ -120,6 +123,23 @@ export default function App() {
               zeroHintLabsToday: p.stats.zeroHintLabsToday + (hintsUsed === 0 ? 1 : 0),
             },
           }));
+        }}
+        onLabReset={(moduleId, labId) => {
+          bumpDay(dayNum, d => {
+            const m = d.modules[moduleId];
+            if (m) {
+              const before = m.labs.length;
+              m.labs = m.labs.filter(id => id !== labId);
+              if (m.labs.length !== before) {
+                addXp(-25);
+                setProgress(pp => ({
+                  ...pp,
+                  stats: { ...pp.stats, labsSolvedToday: Math.max(0, pp.stats.labsSolvedToday - 1) },
+                }));
+              }
+              d.modules[moduleId] = { ...m, labs: m.labs };
+            }
+          });
         }}
         onQuizGraded={(percent, passed) => {
           const alreadyDone = !!progress.days[dayNum]?.completed;
@@ -185,6 +205,10 @@ export default function App() {
       <main className="flex-1 min-h-0 p-3 sm:p-4 max-w-[1500px] w-full mx-auto">{render()}</main>
       {manOpen && <ManPageDrawer initialCmd={manCmd} onClose={() => setManOpen(false)} />}
       {settingsOpen && <SettingsModal progress={progress} onChange={setProgress} onClose={() => setSettingsOpen(false)} />}
+      <HighlightExplainer
+        apiKey={progress.settings.openRouterKey || undefined}
+        model={progress.settings.openRouterModel || undefined}
+      />
     </div>
   );
 }

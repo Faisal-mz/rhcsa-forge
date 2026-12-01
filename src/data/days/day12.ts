@@ -357,8 +357,72 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd12m1', title: 'at, cron & crontab', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd12m2', title: 'systemd timers & chrony', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd12m1', title: 'at, cron & crontab', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd12m1w1', kind: 'build',
+        prompt: 'Build the command that schedules the one-shot job "logger exam-done" for 20:30 tonight without opening the interactive at> prompt.',
+        tiles: ['echo', '"logger exam-done"', '|', 'at', '20:30'],
+        answer: ['echo', '"logger exam-done"', '|', 'at', '20:30'],
+        distractors: ['>>', 'cron', 'atq', '-u root'],
+        explain: 'Piping the command into `at 20:30` feeds it on stdin, avoiding the interactive at> prompt. Verify the queued job (and get its id) with `atq`, remove it with `atrm ID`.',
+      },
+      {
+        id: 'd12m1w2', kind: 'missing',
+        prompt: 'As root, you must create a crontab entry for user maria. Complete the command that opens her crontab for editing.',
+        broken: 'crontab -e [ ___ ] maria',
+        options: ['-u', '--user', '-U', '-l', '-r'],
+        explain: 'Root editing ANOTHER user\'s crontab must pass `-u maria`; without it you edit root\'s own crontab and maria never gets the job. Verify afterwards with `crontab -l -u maria`.',
+      },
+      {
+        id: 'd12m1w3', kind: 'mistake',
+        prompt: 'Task: run /root/backup.sh every day at 02:30 from a user crontab. One of these two lines does that — the other will never fire at 02:30. Tap the broken line.',
+        badCmd: '30 2 * * * /root/backup.sh\n2 30 * * * /root/backup.sh',
+        answerLine: '2 30 * * * /root/backup.sh',
+        explain: 'Field order is minute hour dom mon dow. `30 2` = minute 30, hour 2 (02:30). `2 30` puts 30 in the HOUR field (0-23), which is invalid — cron rejects it or never runs the job.',
+      },
+      {
+        id: 'd12m1w4', kind: 'chain',
+        prompt: 'In ONE line: queue a one-shot job that runs "logger sync-done" at 20:30, then list the queue to confirm the job id.',
+        tiles: ['echo', '"logger sync-done"', '|', 'at', '20:30', '&&', 'atq'],
+        answer: ['echo', '"logger sync-done"', '|', 'at', '20:30', '&&', 'atq'],
+        distractors: ['atrm', 'cron', '&', 'tee'],
+        explain: '`echo "cmd" | at 20:30` schedules it; `atq` prints the queue with job ids — the id you would pass to `atrm` if the task also asks to remove the job.',
+      },
+    ] },
+  { id: 'd12m2', title: 'systemd timers & chrony', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd12m2w1', kind: 'missing',
+        prompt: 'The unit files backup.service and backup.timer exist. Complete the command so the timer is enabled (survives reboot) AND starts immediately.',
+        broken: 'systemctl [ ___ ] backup.timer',
+        options: ['enable --now', 'start', 'enable', 'daemon-reload', 'restart'],
+        explain: '`enable --now` does both halves: `enable` creates the symlink so it fires after every reboot, `--now` starts it immediately. Plain `start` dies at the next reboot; plain `enable` waits for one.',
+      },
+      {
+        id: 'd12m2w2', kind: 'mistake',
+        prompt: 'Task: schedule backup.service with a .timer. Both unit files exist and daemon-reload already ran. One of these two lines is wrong — tap it.',
+        badCmd: 'systemctl enable --now backup.service\nsystemctl enable --now backup.timer',
+        answerLine: 'systemctl enable --now backup.service',
+        explain: 'You enable the TIMER, not the service: the .timer holds the OnCalendar schedule and fires the Type=oneshot .service at those times. Enabling the .service instead would run the backup once at every boot.',
+      },
+      {
+        id: 'd12m2w3', kind: 'chain',
+        prompt: 'In ONE line: add "server ntp.lab.example.com iburst" to /etc/chrony.conf and make chronyd pick up the new setting.',
+        tiles: ['echo', '"server ntp.lab.example.com iburst"', '>>', '/etc/chrony.conf', '&&', 'systemctl', 'restart', 'chronyd'],
+        answer: ['echo', '"server ntp.lab.example.com iburst"', '>>', '/etc/chrony.conf', '&&', 'systemctl', 'restart', 'chronyd'],
+        distractors: ['>', 'reload', 'chronyd.service', 'systemctl daemon-reload'],
+        explain: '`>>` appends the server line, then `systemctl restart chronyd` forces the daemon to re-read /etc/chrony.conf — editing the file alone changes nothing until restart. `iburst` lets the first sync finish in seconds.',
+      },
+      {
+        id: 'd12m2w4', kind: 'build',
+        prompt: 'Build the command that verifies which NTP source chronyd is synchronized to (look for the ^* marker).',
+        tiles: ['chronyc', 'sources', '-v'],
+        answer: ['chronyc', 'sources', '-v'],
+        distractors: ['chronyd', 'timedatectl set-ntp', 'datectl', '--sync'],
+        explain: '`chronyc sources -v` lists the configured time sources; the `^*` marker means the clock is synchronized to that source. It is the standard verify step after editing /etc/chrony.conf.',
+      },
+    ] },
 ];
 
 export const day12: Day = {

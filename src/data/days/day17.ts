@@ -374,8 +374,72 @@ const b7: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd17m1', title: 'Modes', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd17m2', title: 'Contexts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd17m1', title: 'Modes', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd17m1w1', kind: 'build',
+        prompt: 'The config file still reads SELINUX=enforcing. Build the ONE line that makes SELinux permissive right now AND fixes the boot-time mode so the change survives reboot.',
+        tiles: ['setenforce', '0', '&&', 'sed', '-i', 's/SELINUX=enforcing/SELINUX=permissive/', '/etc/selinux/config'],
+        answer: ['setenforce', '0', '&&', 'sed', '-i', 's/SELINUX=enforcing/SELINUX=permissive/', '/etc/selinux/config'],
+        distractors: ['1', '>>', 'grubby', 'chcon'],
+        explain: '`setenforce 0` fixes the RUNTIME only; `sed -i` rewrites the SELINUX= line in /etc/selinux/config so the next boot matches. The `&&` keeps the edit from running if the runtime flip failed — together both grading axes are green.',
+      },
+      {
+        id: 'd17m1w2', kind: 'missing',
+        prompt: 'Complete the in-place edit that switches /etc/selinux/config from enforcing to permissive without touching any other line of the file.',
+        broken: 'sed -i [ ___ ] /etc/selinux/config',
+        options: ['s/SELINUX=enforcing/SELINUX=permissive/', 's/enforcing/permissive/', 'SELINUX=permissive', 's/SELINUXTYPE=targeted/SELINUX=permissive/', '/permissive/enforcing/'],
+        explain: 'The substitution `s/SELINUX=enforcing/SELINUX=permissive/` targets the exact SELINUX= key. Anchoring on the full key avoids collateral edits (like SELINUXTYPE) — and /etc/selinux/config is the ONLY thing the boot reads, so this is the persistent half of any mode task.',
+      },
+      {
+        id: 'd17m1w3', kind: 'mistake',
+        prompt: 'Goal: permissive now and after every reboot. One of these two commands destroys required configuration — tap it.',
+        badCmd: 'setenforce 0\necho "SELINUX=permissive" > /etc/selinux/config',
+        answerLine: 'echo "SELINUX=permissive" > /etc/selinux/config',
+        explain: '`setenforce 0` is fine for runtime, but `>` REPLACES the whole /etc/selinux/config, wiping the `SELINUXTYPE=targeted` line the policy loader needs. Edit the existing SELINUX= line in place (vim, or `sed -i s/.../.../`) so the file stays complete.',
+      },
+      {
+        id: 'd17m1w4', kind: 'chain',
+        prompt: 'In ONE line: report the current mode, flip the runtime to Enforcing, then confirm with the tool that shows BOTH runtime and config-file mode.',
+        tiles: ['getenforce', '&&', 'setenforce', '1', '&&', 'sestatus'],
+        answer: ['getenforce', '&&', 'setenforce', '1', '&&', 'sestatus'],
+        distractors: ['0', '||', 'getenforce -a', 'vim'],
+        explain: '`getenforce` prints the runtime mode, `setenforce 1` flips it to Enforcing instantly (runtime only), and `sestatus` shows Current mode AND Mode from config file — the mismatch check examiners love. Persistent mode changes must go through /etc/selinux/config.',
+      },
+    ] },
+  { id: 'd17m2', title: 'Contexts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd17m2w1', kind: 'build',
+        prompt: 'Build the command that adds a PERSISTENT SELinux policy rule labeling `/web` and everything under it as `httpd_sys_content_t` (do not relabel existing files yet).',
+        tiles: ['semanage', 'fcontext', '-a', '-t', 'httpd_sys_content_t', '"/web(/.*)?"'],
+        answer: ['semanage', 'fcontext', '-a', '-t', 'httpd_sys_content_t', '"/web(/.*)?"'],
+        distractors: ['chcon', '-Rv', 'restorecon', 'semanage port', 'user_home_t'],
+        explain: '`semanage fcontext -a` writes the type rule into SELinux policy — it survives reboot AND full relabels. The pattern `/web(/.*)?` covers /web itself plus everything below. `chcon` would relabel once but is erased by the next `restorecon -R` or boot relabel.',
+      },
+      {
+        id: 'd17m2w2', kind: 'missing',
+        prompt: 'You already ran `semanage fcontext -a` for /webdata. Complete the command that actually APPLIES the stored rule to the files that exist on disk right now.',
+        broken: '[ ___ ] -Rv /webdata',
+        options: ['restorecon', 'chcon', 'semanage fcontext', 'matchpathcon', 'fixfiles'],
+        explain: '`restorecon -Rv` walks the tree and re-applies the policy default contexts — the semanage rule labels NOTHING until restorecon runs. `chcon -R` would look correct today but is wiped by the next relabel, so it fails persistence grading.',
+      },
+      {
+        id: 'd17m2w3', kind: 'mistake',
+        prompt: 'Task: move `/root/site/index.html` (labeled admin_home_t) into `/web/` and make it durably servable by httpd. One of these two commands fails the persistence requirement — tap it.',
+        badCmd: 'mv /root/site/index.html /web/index.html\nchcon -t httpd_sys_content_t /web/index.html',
+        answerLine: 'chcon -t httpd_sys_content_t /web/index.html',
+        explain: '`mv` drags the OLD context along, and `chcon` only patches the current label — the next relabel or `restorecon -R` erase it. The durable pair is `semanage fcontext -a -t httpd_sys_content_t "/web(/.*)?"` followed by `restorecon -Rv /web`.',
+      },
+      {
+        id: 'd17m2w4', kind: 'chain',
+        prompt: 'In ONE line: list every process label filtered for httpd, then — if the grep found something — show the SELinux context of the files under `/web`.',
+        tiles: ['ps', '-eZ', '|', 'grep', 'httpd', '&&', 'ls', '-Z', '/web'],
+        answer: ['ps', '-eZ', '|', 'grep', 'httpd', '&&', 'ls', '-Z', '/web'],
+        distractors: ['-e', 'aux', ';', 'chcon'],
+        explain: '`ps -eZ` exposes process labels — httpd must run as httpd_t; `ls -Z /web` shows the file type policy will compare against. Policy lets httpd_t read httpd_sys_content_t; ANY other type is denied even with chmod 777, which is why `-Z` diagnosis beats guessing.',
+      },
+    ] },
 ];
 
 export const day17: Day = {

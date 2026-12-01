@@ -376,8 +376,72 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd15m1', title: 'Extending VG & LV online', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd15m2', title: 'Troubleshooting mounts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5] },
+  { id: 'd15m1', title: 'Extending VG & LV online', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd15m1w1', kind: 'build',
+        prompt: 'Build the ONE command that grows /dev/vgdata/lvdata by 512M AND resizes the filesystem inside it in the same step.',
+        tiles: ['lvextend', '-r', '-L', '+512M', '/dev/vgdata/lvdata'],
+        answer: ['lvextend', '-r', '-L', '+512M', '/dev/vgdata/lvdata'],
+        distractors: ['-l', '512M', 'xfs_growfs', '/dev/vdb1'],
+        explain: 'The `+` prefix ADDS to the current size (without + you would SET the total to 512M). `-r` grows the filesystem too — it picks xfs_growfs or resize2fs automatically from the fs type.',
+      },
+      {
+        id: 'd15m1w2', kind: 'chain',
+        prompt: 'In ONE line: grow /dev/vgdata/lvdata by 512M WITHOUT resizing the filesystem, then grow the mounted XFS filesystem by hand.',
+        tiles: ['lvextend', '-L', '+512M', '/dev/vgdata/lvdata', '&&', 'xfs_growfs', '/mnt/data'],
+        answer: ['lvextend', '-L', '+512M', '/dev/vgdata/lvdata', '&&', 'xfs_growfs', '/mnt/data'],
+        distractors: ['resize2fs', '/dev/vgdata/lvdata', '/mnt/data', '-r'],
+        explain: 'Two-phase grow: lvextend enlarges the block device, then xfs_growfs grows XFS on the MOUNT POINT (it must stay mounted). resize2fs would fail — it is ext4-only.',
+      },
+      {
+        id: 'd15m1w3', kind: 'missing',
+        prompt: 'Grow /dev/vgdata/lvdata by 512M (adding to its current size) and resize the filesystem in the same command. Complete it.',
+        broken: 'lvextend -r [ ___ ] /dev/vgdata/lvdata',
+        options: ['-L +512M', '-L 512M', '-l +512M', '-L 512MiB+', '-l +512'],
+        explain: '`-L +512M` adds 512 MiB to the current LV size; `-L 512M` would SET the total to 512M (a shrink here!). Lowercase `-l` counts extents/percentages, not MiB.',
+      },
+      {
+        id: 'd15m1w4', kind: 'mistake',
+        prompt: 'Task: add the free partition /dev/vdc1 to volume group vgdata. Both lines ran in order — tap the one that FAILED.',
+        badCmd: 'vgextend vgdata /dev/vdc1\npvcreate /dev/vdc1',
+        answerLine: 'vgextend vgdata /dev/vdc1',
+        explain: 'vgextend only accepts devices that already carry an LVM label, so it refuses a raw partition. `pvcreate /dev/vdc1` must come FIRST; only then can vgextend add it to the pool.',
+      },
+    ] },
+  { id: 'd15m2', title: 'Troubleshooting mounts', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5],
+    warmups: [
+      {
+        id: 'd15m2w1', kind: 'chain',
+        prompt: 'Boots land in emergency mode because a fstab UUID is stale. In ONE line: print the LV\'s real UUID, then (after fixing the line in the editor) test the mount table.',
+        tiles: ['blkid', '/dev/vgdata/lvdata', '&&', 'vim', '/etc/fstab', '&&', 'mount', '-a'],
+        answer: ['blkid', '/dev/vgdata/lvdata', '&&', 'vim', '/etc/fstab', '&&', 'mount', '-a'],
+        distractors: ['reboot', 'umount', 'lsblk', ';'],
+        explain: 'Repair recipe: `blkid` shows the REAL UUID, the editor replaces the stale one (fields unchanged), and a silent `mount -a` proves the next boot will be clean — never reboot to "test" fstab.',
+      },
+      {
+        id: 'd15m2w2', kind: 'mistake',
+        prompt: 'The XFS LV was extended with lvextend but df still shows the old size. The lines ran in order — tap the one that FAILED to grow the filesystem.',
+        badCmd: 'lvextend -L +512M /dev/vgdata/lvdata\nresize2fs /dev/vgdata/lvdata',
+        answerLine: 'resize2fs /dev/vgdata/lvdata',
+        explain: 'resize2fs is for ext4 only — on XFS it errors out. XFS grows with `xfs_growfs /mnt/data` (the mount point), or avoid the choice entirely with `lvextend -r`.',
+      },
+      {
+        id: 'd15m2w3', kind: 'missing',
+        prompt: 'Complete the command that grows the mounted XFS filesystem on /mnt/data to fill its (already larger) LV.',
+        broken: 'xfs_growfs [ ___ ]',
+        options: ['/mnt/data', '/dev/vgdata/lvdata', '/dev/mapper/vgdata-lvdata', '/etc/fstab', '-L /mnt/data'],
+        explain: 'xfs_growfs takes the MOUNT POINT and grows the XFS filesystem into the LV\'s new size — while mounted. resize2fs takes the DEVICE instead, and only works on ext4.',
+      },
+      {
+        id: 'd15m2w4', kind: 'build',
+        prompt: 'Build the command that shows the FILESYSTEM size of /mnt/data in human-readable units — the check that proves a resize actually landed.',
+        tiles: ['df', '-h', '/mnt/data'],
+        answer: ['df', '-h', '/mnt/data'],
+        distractors: ['du', 'lvs', 'lsblk', '-i'],
+        explain: '`df -h` reports the filesystem size on the mount point — the number that must grow. `lvs`/`lsblk` show the LV size, which can legitimately be bigger than the filesystem after a no--r extend.',
+      },
+    ] },
 ];
 
 export const day15: Day = {

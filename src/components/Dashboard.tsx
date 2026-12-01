@@ -1,12 +1,13 @@
 // ============================================================
 // Dashboard — Duolingo-style Learning Path home screen
 // Winding 20-day node path inside 4 color-coded units + sticky stats sidebar.
+// All 20 days are OPEN — nodes carry progress rings + pill badges instead of locks.
 // ============================================================
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Flame, Lock, Crown, Trophy, Zap, BookOpen, ChevronDown,
+  Flame, Crown, Trophy, Zap, BookOpen, ChevronDown, Check,
   Settings, GraduationCap, Sparkles, Target, CalendarCheck, Wrench, EyeOff, RotateCcw,
 } from 'lucide-react';
 import type { Progress } from '../store';
@@ -20,7 +21,26 @@ import { sfxClick } from '../utils/sound';
 // ---------- helpers ----------
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-type NodeState = 'completed' | 'active' | 'locked';
+/** Node visual states — every day is open, so there is no 'locked'. */
+type NodeState = 'completed' | 'current' | 'open';
+
+/**
+ * Per-day completion percent, computed exactly like DayWorkspace's `overall`:
+ * for each module → (slidesDone + examplesDone + labsSolved/labsTotal) / 3,
+ * averaged over modules (modules with 0 labs count the lab part as 1).
+ */
+function dayPercent(progress: Progress, day: Day): number {
+  if (!day.modules.length) return 0;
+  const dp = dayProgress(progress, day.day);
+  const sum = day.modules.reduce((acc, m) => {
+    const p = dp.modules[m.id];
+    const labPart = m.labs.length
+      ? m.labs.filter(l => p?.labs.includes(l.id)).length / m.labs.length
+      : 1;
+    return acc + ((p?.slides ? 1 : 0) + (p?.examples ? 1 : 0) + labPart) / 3;
+  }, 0);
+  return Math.round((sum / day.modules.length) * 100);
+}
 
 function lessonsTouched(progress: Progress, day: Day): number {
   const dp = dayProgress(progress, day.day);
@@ -29,6 +49,8 @@ function lessonsTouched(progress: Progress, day: Day): number {
     return !!mp && (mp.slides || mp.examples || mp.labs.length > 0);
   }).length;
 }
+
+const plainTitle = (t: string) => t.replace(/`/g, '');
 
 // ---------- readiness gauge (animated circular SVG) ----------
 function ReadinessGauge({ value }: { value: number }) {
@@ -52,6 +74,36 @@ function ReadinessGauge({ value }: { value: number }) {
           {value}<span className="text-[12px] text-text-mid">%</span>
         </span>
       </div>
+    </div>
+  );
+}
+
+// ---------- small per-day progress ring (SVG stroke-dasharray) ----------
+function DayRing({ value, color, size = 26 }: { value: number; color: string; size?: number }) {
+  const r = 10.5;
+  const c = 2 * Math.PI * r;
+  const full = value >= 100;
+  return (
+    <div
+      className="grid shrink-0 place-items-center rounded-full border-2 bg-surface-raised"
+      style={{ width: size, height: size, borderColor: 'var(--stroke)', boxShadow: '0 2px 0 rgba(0,0,0,0.25)' }}
+      role="img"
+      aria-label={`${value}% complete`}
+    >
+      <svg viewBox="0 0 26 26" className="-rotate-90" style={{ width: size - 6, height: size - 6 }}>
+        {/* empty muted track; colored arc drawn on top when progress > 0 */}
+        <circle cx="13" cy="13" r={r} fill="none" stroke="var(--stroke)" strokeWidth="3.5" />
+        {value > 0 && (
+          <circle
+            cx="13" cy="13" r={r} fill="none"
+            stroke={full ? 'var(--color-duo-green)' : color}
+            strokeWidth="3.5" strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c - (c * clamp(value, 0, 100)) / 100}
+          />
+        )}
+      </svg>
+      {full && <Check size={12} strokeWidth={4} style={{ color: 'var(--color-duo-green)' }} className="absolute" />}
     </div>
   );
 }
@@ -90,15 +142,22 @@ function UnitBanner({ unit, days, progress, expanded, onToggle }: {
             className="overflow-hidden"
           >
             <div className="mx-3 mb-3 space-y-2.5 rounded-xl border-2 border-white/15 bg-black/25 p-3">
-              {days.map(d => (
-                <div key={d.day} className="flex items-baseline gap-3" style={{ color: ink }}>
-                  <span className="rounded-md bg-white/20 px-2 py-0.5 text-xs font-black whitespace-nowrap">DAY {d.day}</span>
-                  <div className="min-w-0">
-                    <div className="text-sm font-extrabold leading-snug"><RichText text={d.title} /></div>
-                    <div className="text-[12px] font-bold" style={{ color: ink }}>{d.domains.join(' · ')}</div>
+              {days.map(d => {
+                const dp = progress.days[d.day];
+                const pct = dayPercent(progress, d);
+                return (
+                  <div key={d.day} className="flex items-baseline gap-3" style={{ color: ink }}>
+                    <span className="rounded-md bg-white/20 px-2 py-0.5 text-xs font-black whitespace-nowrap">DAY {d.day}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-extrabold leading-snug"><RichText text={d.title} /></div>
+                      <div className="text-[12px] font-bold" style={{ color: ink }}>{d.domains.join(' · ')}</div>
+                    </div>
+                    <span className="text-xs font-black whitespace-nowrap" style={{ color: ink, opacity: dp?.completed ? 1 : 0.75 }}>
+                      {dp?.completed ? '✓' : ''} {pct}%
+                    </span>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </motion.div>
         )}
@@ -107,42 +166,38 @@ function UnitBanner({ unit, days, progress, expanded, onToggle }: {
   );
 }
 
-// ---------- path node ----------
-function PathNode({ day, unit, index, globalIndex, state, quizBest, isBoss, lessonsDone, open, onToggle, onOpenDay }: {
+// ---------- path node (all days open — progress ring + pill badges) ----------
+function PathNode({ day, unit, index, globalIndex, state, percent, quizBest, isBoss, lessonsDone, open, onToggle, onOpenDay }: {
   day: Day; unit: UnitTheme; index: number; globalIndex: number; state: NodeState;
-  quizBest: number; isBoss: boolean; lessonsDone: number;
+  percent: number; quizBest: number; isBoss: boolean; lessonsDone: number;
   open: boolean; onToggle: () => void; onOpenDay: (day: number) => void;
 }) {
   const sign = unit.unit % 2 === 0 ? -1 : 1;
   const offset = clamp(sign * Math.sin(index * 1.1) * 90, -110, 110);
   const size = isBoss ? 84 : 68;
   const total = Math.max(day.modules.length, 1);
-  const pct = state === 'completed' ? 100 : Math.round((lessonsDone / total) * 100);
+  const completed = state === 'completed';
 
   const face: CSSProperties =
-    state === 'locked'
-      ? { background: 'var(--surface-elevated)', border: '2px solid var(--stroke)' }
-      : state === 'active'
-        ? { background: unit.main, border: '2px solid rgba(255,255,255,0.25)' }
-        : isBoss
-          ? { background: 'linear-gradient(160deg, var(--color-crimson-bright), var(--color-crimson-edge))', border: '2px solid var(--color-duo-gold)' }
-          : { background: unit.main, border: '2px solid rgba(255,255,255,0.2)' };
+    completed && isBoss
+      ? { background: 'linear-gradient(160deg, var(--color-crimson-bright), var(--color-crimson-edge))', border: '2px solid var(--color-duo-gold)' }
+      : { background: unit.main, border: '2px solid rgba(255,255,255,0.25)' };
 
   const nodeVars = {
     ...face,
-    ...(state !== 'locked' ? { '--node-edge': unit.edge } : {}),
-    ...(state === 'active' ? { '--node-glow': unit.glow, '--glow-green': unit.glow } : {}),
+    '--node-edge': completed && isBoss ? 'var(--color-crimson-edge)' : unit.edge,
+    ...(state === 'current' ? { '--node-glow': unit.glow, '--glow-green': unit.glow } : {}),
   } as CSSProperties;
 
   const icon =
-    state === 'locked' ? (
-      <Lock size={isBoss ? 26 : 22} className="text-text-low" />
-    ) : state === 'active' ? (
-      <Zap size={isBoss ? 30 : 24} className="text-white" fill="rgba(255,255,255,0.9)" />
-    ) : isBoss ? (
+    completed && isBoss ? (
       <Trophy size={30} style={{ color: 'var(--color-duo-gold)' }} fill="rgba(255,200,0,0.35)" />
-    ) : (
+    ) : completed ? (
       <Crown size={24} style={{ color: 'var(--color-duo-gold)' }} fill="rgba(255,200,0,0.35)" />
+    ) : state === 'current' ? (
+      <Zap size={isBoss ? 30 : 24} className="text-white" fill="rgba(255,255,255,0.9)" />
+    ) : (
+      <BookOpen size={isBoss ? 26 : 22} className="text-white/90" />
     );
 
   return (
@@ -150,10 +205,10 @@ function PathNode({ day, unit, index, globalIndex, state, quizBest, isBoss, less
       initial={{ opacity: 0.6, scale: 0.5, x: offset }}
       animate={{ opacity: 1, scale: 1, x: offset }}
       transition={{ delay: Math.min(globalIndex * 0.03, 0.5), type: 'spring', stiffness: 260, damping: 20 }}
-      className={`group relative flex flex-col items-center ${open ? 'z-30' : ''}`}
+      className="group relative flex flex-col items-center"
     >
-      {/* START bubble above the active node */}
-      {state === 'active' && (
+      {/* START bubble above the current node */}
+      {state === 'current' && (
         <div className="bob pointer-events-none absolute -top-11 left-1/2 z-20 -translate-x-1/2">
           <div
             className="relative rounded-xl bg-white px-3 py-1 text-xs font-black tracking-widest"
@@ -165,36 +220,51 @@ function PathNode({ day, unit, index, globalIndex, state, quizBest, isBoss, less
         </div>
       )}
 
-      {/* always-visible preview for locked days (never hidden content) */}
-      {state === 'locked' && (
-        <div className='mt-2 max-w-[9rem] text-center'>
-          <div className='text-[12px] font-black uppercase tracking-widest text-text-low'>Day {day.day} · Locked</div>
-          <div className='text-[12px] font-bold leading-snug text-text-mid line-clamp-2'><RichText text={day.title} /></div>
+      <div className="relative">
+        <button
+          onClick={() => { sfxClick(); onToggle(); }}
+          aria-label={`Day ${day.day}: ${plainTitle(day.title)}${completed ? ' — completed' : ''}${quizBest > 0 ? `, quiz best ${quizBest}%` : ''}`}
+          className={`node3d grid cursor-pointer place-items-center outline-none ${state === 'current' ? 'pulse-ring' : ''}`}
+          style={{ width: size, height: size, ...nodeVars }}
+        >
+          {icon}
+        </button>
+        {/* progress ring pinned to the node's top-right corner */}
+        <div className="absolute -right-2.5 -top-2.5 z-10">
+          <DayRing value={percent} color={unit.main} size={isBoss ? 28 : 26} />
         </div>
-      )}
-      <button
-        aria-disabled={state === 'locked'}
-        onClick={() => { if (state === 'locked') return; sfxClick(); onToggle(); }}
-        className={`node3d grid place-items-center outline-none ${state === 'locked' ? 'cursor-not-allowed' : 'cursor-pointer'} ${state === 'active' ? 'pulse-ring' : ''}`}
-        style={{ width: size, height: size, ...nodeVars }}
-      >
-        {icon}
-      </button>
+      </div>
 
-      {state === 'completed' && quizBest > 0 && (
-        <div className="pill mt-2" style={{ color: quizBest >= 90 ? 'var(--color-duo-gold)' : 'var(--text-mid)' }}>
-          {quizBest}%
+      {/* day caption + status pills (stack cleanly, never over the node) */}
+      <div className="mt-2.5 flex flex-col items-center gap-1">
+        <span className="text-[11px] font-black uppercase tracking-widest text-text-low">Day {day.day}</span>
+        <div className="flex max-w-[11rem] flex-wrap items-center justify-center gap-1.5">
+          {completed && (
+            <span className="pill !px-2 !text-[11px]" style={{ color: 'var(--color-duo-green)', borderColor: 'var(--color-duo-green-edge)' }}>
+              <Check size={11} strokeWidth={3.5} /> Completed
+            </span>
+          )}
+          {quizBest > 0 && completed && (
+            <span className="pill !px-2 !text-[11px]" style={{ color: 'var(--color-duo-gold)', borderColor: 'var(--color-duo-gold-edge)' }}>
+              Quiz Passed {quizBest}%
+            </span>
+          )}
+          {quizBest > 0 && !completed && (
+            <span className="pill !px-2 !text-[11px]" style={{ color: 'var(--color-duo-gold)', borderColor: 'var(--color-duo-gold-edge)', opacity: 0.7 }}>
+              Quiz best {quizBest}%
+            </span>
+          )}
         </div>
-      )}
-      {isBoss && (
-        <div className="mt-1 text-[12px] font-black uppercase tracking-[0.25em]" style={{ color: 'var(--color-duo-gold)' }}>
-          Boss Exam
-        </div>
-      )}
+        {isBoss && (
+          <span className="text-[12px] font-black uppercase tracking-[0.25em]" style={{ color: 'var(--color-duo-gold)' }}>
+            Boss Exam
+          </span>
+        )}
+      </div>
 
-      {/* popover for unlocked (active / completed) days */}
+      {/* popover for any open day */}
       <AnimatePresence>
-        {open && state !== 'locked' && (
+        {open && (
           <motion.div
             key="pop"
             initial={{ opacity: 0.6, y: -6, scale: 0.92 }}
@@ -205,7 +275,7 @@ function PathNode({ day, unit, index, globalIndex, state, quizBest, isBoss, less
           >
             <Card3D className="bg-surface-raised p-4">
               <div className="text-[12px] font-black uppercase tracking-widest text-text-low">
-                Day {day.day} · {state === 'active' ? 'Up Next' : 'Completed'}
+                Day {day.day} · {state === 'current' ? 'Up Next' : completed ? 'Completed' : 'Open'}
               </div>
               <div className="mt-0.5 text-base font-black leading-snug text-text-hi">
                 <RichText text={day.title} />
@@ -219,17 +289,19 @@ function PathNode({ day, unit, index, globalIndex, state, quizBest, isBoss, less
                 <div className="mb-1 flex items-center justify-between text-[12px] font-black uppercase tracking-wider text-text-mid">
                   <span>Lessons</span><span>{lessonsDone}/{total}</span>
                 </div>
-                <ChunkyProgress value={pct} color={unit.main} />
+                <ChunkyProgress value={percent} color={unit.main} />
               </div>
               <Btn3D
-                variant={state === 'active' ? 'green' : 'blue'}
+                variant={completed ? 'blue' : 'green'}
                 size="md"
                 className="mt-4 w-full"
                 onClick={() => { sfxClick(); onOpenDay(day.day); }}
               >
-                {state === 'active'
-                  ? <><Zap size={15} fill="currentColor" /> Start +50 XP</>
-                  : <><RotateCcw size={15} /> Review Day</>}
+                {completed
+                  ? <><RotateCcw size={15} /> Review Day</>
+                  : state === 'current'
+                    ? <><Zap size={15} fill="currentColor" /> Start +50 XP</>
+                    : <><Zap size={15} fill="currentColor" /> Jump In +50 XP</>}
               </Btn3D>
             </Card3D>
           </motion.div>
@@ -247,9 +319,8 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
   const [openGuides, setOpenGuides] = useState<Record<number, boolean>>({});
   const [openDay, setOpenDay] = useState<number | null>(null);
 
-  const unlocked = (day: number) => progress.settings.unlockAll || day === 1 || !!progress.days[day - 1]?.completed;
-  const stateOf = (day: number): NodeState =>
-    progress.days[day]?.completed ? 'completed' : unlocked(day) ? 'active' : 'locked';
+  // every day is open — the "current" day is simply the first one not yet completed
+  const currentDay = days.find(d => !progress.days[d.day]?.completed)?.day ?? null;
 
   const ready = readiness(progress);
   const streak = streakCount(progress);
@@ -288,7 +359,7 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
               Your <span style={{ color: 'var(--color-duo-green)' }}>Learning Path</span>
             </h1>
             <p className="mt-1 text-sm text-text-mid">
-              <RichText text={`EX200 · RHEL 10 — **${completedCount}/20 days** conquered. Keep the flame alive!`} />
+              <RichText text={`EX200 · RHEL 10 — **${completedCount}/20 days** conquered. Jump into any day, anytime!`} />
             </p>
           </header>
 
@@ -312,17 +383,19 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
                     style={{ borderColor: unit.edge, opacity: 0.28 }}
                   />
                   {unitDays.map((d, i) => {
-                    const state = stateOf(d.day);
                     const g = globalIndex++;
+                    const dp = progress.days[d.day];
+                    const state: NodeState = dp?.completed ? 'completed' : d.day === currentDay ? 'current' : 'open';
                     return (
-                      <div key={d.day} className="relative flex h-28 items-center justify-center">
+                      <div key={d.day} className="relative flex min-h-[10.5rem] items-center justify-center py-2">
                         <PathNode
                           day={d}
                           unit={unit}
                           index={i}
                           globalIndex={g}
                           state={state}
-                          quizBest={progress.days[d.day]?.quizBest ?? 0}
+                          percent={dayPercent(progress, d)}
+                          quizBest={dp?.quizBest ?? 0}
                           isBoss={d.day === 20}
                           lessonsDone={lessonsTouched(progress, d)}
                           open={openDay === d.day}

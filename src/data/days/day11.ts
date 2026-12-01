@@ -351,8 +351,72 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd11m1', title: 'Zones & Services/Ports', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd11m2', title: 'Runtime vs Permanent + Rich Rules', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd11m1', title: 'Zones & Services/Ports', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd11m1w1', kind: 'build',
+        prompt: 'Build the command that dumps everything currently allowed in the INTERNAL zone (services, ports, rich rules).',
+        tiles: ['firewall-cmd', '--zone=internal', '--list-all'],
+        answer: ['firewall-cmd', '--zone=internal', '--list-all'],
+        distractors: ['--default-zone=internal', '--get-zones=internal', '--info=internal', '--zone internal'],
+        explain: 'When a task names a zone, pass it with `--zone=NAME` on every firewall-cmd call; `--list-all` then prints that zone\'s services, ports and rich rules. Omitting --zone would show the default zone instead.',
+      },
+      {
+        id: 'd11m1w2', kind: 'missing',
+        prompt: 'A custom web app listens on TCP port 8080. Complete the command so firewalld accepts the port.',
+        broken: 'firewall-cmd --add-port=[ ___ ]',
+        options: ['8080/tcp', '8080', 'tcp/8080', '8080:tcp', '8080/udp'],
+        explain: 'Raw ports MUST be written PORT/PROTOCOL: `8080/tcp`. A bare `8080` fails with INVALID_PORT — the protocol is part of the value, not a separate flag.',
+      },
+      {
+        id: 'd11m1w3', kind: 'mistake',
+        prompt: 'Task: open the custom app listening on TCP 8080. Both lines ran in order — tap the one that FAILED the task.',
+        badCmd: 'firewall-cmd --add-service=webapp\nfirewall-cmd --add-port=8080/tcp',
+        answerLine: 'firewall-cmd --add-service=webapp',
+        explain: '`--add-service` only accepts names defined in /usr/lib/firewalld/services/*.xml — "webapp" is not one, so it errors with INVALID_SERVICE. Anything custom must use `--add-port=8080/tcp`.',
+      },
+      {
+        id: 'd11m1w4', kind: 'chain',
+        prompt: 'In ONE line: check which zone is the default, then change the default zone to work, then confirm what is active now.',
+        tiles: ['firewall-cmd', '--get-default-zone', '&&', 'firewall-cmd', '--set-default-zone=work', '&&', 'firewall-cmd', '--get-active-zones'],
+        answer: ['firewall-cmd', '--get-default-zone', '&&', 'firewall-cmd', '--set-default-zone=work', '&&', 'firewall-cmd', '--get-active-zones'],
+        distractors: ['--default-zone=work', '--set-work', '--list-all-zones', ';'],
+        explain: 'Query FIRST (`--get-default-zone`), then change with `--set-default-zone=work`. `--get-active-zones` afterwards shows which zones are bound to interfaces right now.',
+      },
+    ] },
+  { id: 'd11m2', title: 'Runtime vs Permanent + Rich Rules', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd11m2w1', kind: 'missing',
+        prompt: 'The grader reboots the machine to check the rule. Complete the command so the http rule survives that reboot.',
+        broken: 'firewall-cmd [ ___ ] --add-service=http',
+        options: ['--permanent', '--runtime', '--now', '--boot', '--live'],
+        explain: '`--permanent` writes the rule to the on-disk config that firewalld loads at boot. Without it the rule lives only in runtime memory and dies at reboot — and you still need `--reload` to activate it now.',
+      },
+      {
+        id: 'd11m2w2', kind: 'mistake',
+        prompt: 'Task: allow http so it is active NOW and survives reboot. Both lines ran in order — tap the one that doomed the reboot check.',
+        badCmd: 'firewall-cmd --add-service=http\nfirewall-cmd --reload',
+        answerLine: 'firewall-cmd --add-service=http',
+        explain: 'Without `--permanent` the rule is runtime-only: it works now but vanishes at reboot, so the grader\'s reboot check fails. The exam-safe pattern is `--permanent --add-service=http` followed by `--reload`.',
+      },
+      {
+        id: 'd11m2w3', kind: 'chain',
+        prompt: 'In ONE line: permanently allow TCP port 9090 in the default zone, make it live immediately, and verify the whole zone.',
+        tiles: ['firewall-cmd', '--permanent', '--add-port=9090/tcp', '&&', 'firewall-cmd', '--reload', '&&', 'firewall-cmd', '--list-all'],
+        answer: ['firewall-cmd', '--permanent', '--add-port=9090/tcp', '&&', 'firewall-cmd', '--reload', '&&', 'firewall-cmd', '--list-all'],
+        distractors: ['--add-port=9090', '--runtime', '--list-services', ';'],
+        explain: 'The 3-step exam pattern: `--permanent` writes to disk, `--reload` loads it into runtime (no dropped connections), `--list-all` proves both. Skipping --reload leaves the permanent rule inactive until reboot.',
+      },
+      {
+        id: 'd11m2w4', kind: 'build',
+        prompt: 'You already opened several ports at RUNTIME but forgot --permanent. Build the command that saves every runtime rule into the permanent config.',
+        tiles: ['firewall-cmd', '--runtime-to-permanent'],
+        answer: ['firewall-cmd', '--runtime-to-permanent'],
+        distractors: ['--permanent-to-runtime', '--reload', '--panic-on', '--complete-reload'],
+        explain: '`--runtime-to-permanent` copies the live runtime config into the permanent config — a legitimate rescue when you made rules without --permanent. Re-adding each rule by hand also works but is slower.',
+      },
+    ] },
 ];
 
 export const day11: Day = {

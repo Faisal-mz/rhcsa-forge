@@ -20,12 +20,47 @@ export interface Props {
   resetKey?: string | number;                         // changing this recreates the VM
   onOpenMan?: (cmd?: string) => void;
   hintBar?: React.ReactNode;
+  persistNamespace?: string;                          // opt-in per-lab persistence key (e.g. "3:users-basics:lab-motd")
 }
 
 const WELCOME: TerminalLine[] = [
   { kind: 'sys', text: 'Red Hat Enterprise Linux 10.0 (Cowl) — RHCSA Forge simulator' },
   { kind: 'sys', text: 'Kernel 6.12.0-0.el10.x86_64 on x86_64 — type help for built-ins' },
 ];
+
+// ---- per-lab persistence (opt-in via `persistNamespace`) ----
+
+interface PersistSnapshot {
+  lines: TerminalLine[];
+  vm: RhelVM;
+  ctx: { cwd: string; user: string; env: Record<string, string> };
+}
+
+const persistKey = (ns: string) => `rhcsa-forge:lab:${ns}`;
+
+/** Remove the persisted snapshot for a lab namespace (used by DayWorkspace's "Reset & Re-solve Task"). */
+export function clearLabPersist(namespace: string): void {
+  try { window.localStorage.removeItem(persistKey(namespace)); } catch { /* storage unavailable — nothing to clear */ }
+}
+
+function tryLoadSnapshot(ns?: string): PersistSnapshot | null {
+  if (!ns) return null;
+  try {
+    const raw = window.localStorage.getItem(persistKey(ns));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistSnapshot;
+    if (!parsed || !Array.isArray(parsed.lines) || !parsed.vm || typeof parsed.vm !== 'object'
+      || !parsed.ctx || typeof parsed.ctx.cwd !== 'string' || typeof parsed.ctx.user !== 'string') return null;
+    return parsed;
+  } catch { return null; }
+}
+
+// JSON round-trip leaves `rng` as a plain object; rebuild the RNG instance from its saved seed.
+function rehydrateVM(raw: RhelVM): RhelVM {
+  const seed = (raw as unknown as { rng?: { s?: number } }).rng?.s;
+  raw.rng = typeof seed === 'number' ? new RNG(seed) : new RNG();
+  return raw;
+}
 
 const PROMPT_W = (user: string, cwd: string) => {
   let short = cwd;
@@ -76,7 +111,7 @@ function completeToken(input: string, candidates: string[]): { text: string; rep
   return { text: input, replaced: false };
 }
 
-const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ setup, configFiles, resetKey, onOpenMan, hintBar }, ref) {
+const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ setup, configFiles, resetKey, onOpenMan, hintBar, persistNamespace }, ref) {
   const buildVm = () => {
     const v = freshVM(new RNG(Math.floor(Math.random() * 2 ** 31)));
     try {
@@ -88,14 +123,24 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     return v;
   };
 
-  const [vm, setVm] = useState<RhelVM>(buildVm);
+  // restore-once-per-mount: read the snapshot before the state initializers below run
+  const restoreRef = useRef<PersistSnapshot | null | undefined>(undefined);
+  if (restoreRef.current === undefined) restoreRef.current = tryLoadSnapshot(persistNamespace);
+  const initialSnapshot = restoreRef.current;
+
+  const [vm, setVm] = useState<RhelVM>(() => (initialSnapshot ? rehydrateVM(initialSnapshot.vm) : buildVm()));
   const vmRef = useRef(vm);
-  const ctxRef = useRef<ExecCtx>(emptyCtx('root'));
+  const ctxRef = useRef<ExecCtx>(initialSnapshot
+    ? { ...emptyCtx('root'), ...initialSnapshot.ctx }   // PWD/OLDPWD etc. survive the round-trip
+    : emptyCtx('root'));
   const histRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
   const candidates = useMemo(() => buildCandidates(vm), [vm]);
 
-  const [lines, setLines] = useState<TerminalLine[]>(WELCOME);
+  const [lines, setLines] = useState<TerminalLine[]>(() => (initialSnapshot ? initialSnapshot.lines : WELCOME));
+  const linesRef = useRef(lines);
+  useEffect(() => { linesRef.current = lines; }, [lines]);
+  const persistTimerRef = useRef<number | null>(null);
   const [input, setInput] = useState('');
   const [vimPath, setVimPath] = useState<string | null>(null);
   const [vimContent, setVimContent] = useState('');
@@ -103,19 +148,63 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // recreate the VM whenever the resetKey changes (new lab task, new drill task…)
+  function writePersist() {
+    if (!persistNamespace) return;
+    try {
+      const snapshot: PersistSnapshot = {
+        lines: linesRef.current,
+        vm: vmRef.current,
+        ctx: { cwd: ctxRef.current.cwd, user: ctxRef.current.user, env: ctxRef.current.env },
+      };
+      window.localStorage.setItem(persistKey(persistNamespace), JSON.stringify(snapshot));
+    } catch { /* quota exceeded, circular refs or storage disabled — skip silently */ }
+  }
+
+  function schedulePersist() {
+    if (!persistNamespace) return;
+    if (persistTimerRef.current !== null) window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      writePersist();
+    }, 250);
+  }
+
+  function cancelPersist() {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+  }
+
+  // build/restore effect: on mount and whenever resetKey changes, a persisted snapshot
+  // for the current namespace wins over a fresh VM build (restores exactly what was on screen).
   useEffect(() => {
+    const snap = tryLoadSnapshot(persistNamespace);
+    if (snap) {
+      const v = rehydrateVM(snap.vm);
+      vmRef.current = v;
+      setVm(v);
+      ctxRef.current = { ...emptyCtx('root'), ...snap.ctx };
+      histRef.current = [];
+      histIdxRef.current = -1;
+      linesRef.current = snap.lines;
+      setLines(snap.lines);
+      setInput('');
+      setVimPath(null);
+      return; // setup/configFiles intentionally NOT re-applied — the VM already contains their effects
+    }
     const v = buildVm();
     vmRef.current = v;
     setVm(v);
     ctxRef.current = emptyCtx('root');
     histRef.current = [];
     histIdxRef.current = -1;
+    linesRef.current = WELCOME;
     setLines(WELCOME);
     setInput('');
     setVimPath(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetKey]);
+  }, [resetKey, persistNamespace]);
 
   useImperativeHandle(ref, () => ({
     getVm: () => vmRef.current,
@@ -153,6 +242,7 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
     if (line === 'help') {
       push([{ kind: 'sys', text: 'Built-ins: man <cmd>, clear, history — ~70 real RHEL 10 commands simulated. Tab = completion, ↑/↓ = history.' }]);
       setInput('');
+      schedulePersist();
       return;
     }
     const result = execLine(vmRef.current, line, ctxRef.current);
@@ -166,18 +256,21 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
       setEditor({ path, content: f?.content ?? '', readOnly: false });
       push([{ kind: 'sys', text: `── opening real Vim (NORMAL mode first). :wq to save & quit ──` }]);
       setInput('');
+      schedulePersist();
       return;
     }
     if (result.rebooted) {
       push([{ kind: 'sys', text: 'Rebooting system… (in quizzes the grader reboots on "Submit & Reboot Verify")' }]);
     }
     setInput('');
+    schedulePersist();
   }
 
   function onVimWrite(path: string, content: string) {
     vimWriteToVm(vmRef.current, path, content);
     push([{ kind: 'sys', text: `── wrote ${path} (${content.split('\n').length} lines) — back at the bash prompt ──` }]);
     setEditor(null);
+    schedulePersist(); // edited file content lives in the VM — persist it
   }
 
   function onVimClose(forced: boolean) {
@@ -246,7 +339,11 @@ const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ 
           </button>
         )}
         <button
-          onClick={() => { const v = buildVm(); vmRef.current = v; setVm(v); ctxRef.current = emptyCtx('root'); setLines([{ kind: 'sys', text: '(fresh terminal state)' }]); setEditor(null); }}
+          onClick={() => {
+            if (persistNamespace) clearLabPersist(persistNamespace);
+            cancelPersist();
+            const v = buildVm(); vmRef.current = v; setVm(v); ctxRef.current = emptyCtx('root'); setLines([{ kind: 'sys', text: '(fresh terminal state)' }]); setEditor(null);
+          }}
           className="flex items-center gap-1 px-2 py-1 rounded-full border border-[#2b434e] text-[#a9bcc7] hover:text-white shrink-0"
           title="Reset lab state"
         >

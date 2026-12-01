@@ -471,8 +471,72 @@ const b7: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd19m1', title: 'Script anatomy', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd19m2', title: 'Conditionals & loops', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd19m1', title: 'Script anatomy', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd19m1w1', kind: 'build',
+        prompt: 'Build the command that gives `/root/backup.sh` read/write/execute for the owner and read/execute for group and others.',
+        tiles: ['chmod', '755', '/root/backup.sh'],
+        answer: ['chmod', '755', '/root/backup.sh'],
+        distractors: ['644', '700', '+r', 'chown'],
+        explain: '755 = rwxr-xr-x: the owner can manage the file while everyone else can run it. 644 has no execute bit, so `./backup.sh` fails with "Permission denied" — the most commonly lost point on EX200 scripting tasks.',
+      },
+      {
+        id: 'd19m1w2', kind: 'missing',
+        prompt: 'Complete the assignment so the variable NOW holds the OUTPUT of the date command, not the word itself.',
+        broken: 'NOW=[ ___ ]',
+        options: ['$(date)', 'date', '$date', '${date}', '`date`'],
+        explain: '`$(command)` runs the command and substitutes its stdout — that is command substitution. Bare `date` would try to run a command named after the calendar text, and `$date` reads an (empty) variable called date.',
+      },
+      {
+        id: 'd19m1w3', kind: 'mistake',
+        prompt: 'You wrote /root/report.sh (shebang first, body correct) but running `./report.sh` prints "Permission denied". One of these three steps is the culprit — tap it.',
+        badCmd: 'vim /root/report.sh   # typed #!/bin/bash + body, saved with :wq\nchmod 644 /root/report.sh\n./report.sh',
+        answerLine: 'chmod 644 /root/report.sh',
+        explain: '644 grants read but NO execute, so the kernel refuses to run the file. `chmod +x` (or 755) sets the execute bit — without it, every dot-slash invocation fails no matter how correct the script body is.',
+      },
+      {
+        id: 'd19m1w4', kind: 'chain',
+        prompt: 'In ONE line: write the two-character shebang as line 1 of a new file /root/first.sh, then — only if the write succeeded — make it executable.',
+        tiles: ['printf', '"#!/bin/bash\\n"', '>', '/root/first.sh', '&&', 'chmod', '+x', '/root/first.sh'],
+        answer: ['printf', '"#!/bin/bash\\n"', '>', '/root/first.sh', '&&', 'chmod', '+x', '/root/first.sh'],
+        distractors: ['>>', '||', 'chown', '-r'],
+        explain: '`printf` emits the shebang plus a newline so it lands as the very FIRST line — anything above it breaks the interpreter directive. `&&` only chmods when the write worked; without +x, `./first.sh` fails with Permission denied.',
+      },
+    ] },
+  { id: 'd19m2', title: 'Conditionals & loops', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd19m2w1', kind: 'build',
+        prompt: 'Assemble the exam-style loop: for every username listed in /root/users.txt, create the user WITH a home directory.',
+        tiles: ['for', 'u', 'in', '$(cat /root/users.txt)', 'do', 'useradd -m "$u"', 'done'],
+        answer: ['for', 'u', 'in', '$(cat /root/users.txt)', 'do', 'useradd -m "$u"', 'done'],
+        distractors: ['while', 'read', 'fi', 'esac', 'userdel'],
+        explain: '`$(cat /root/users.txt)` expands the file into the loop word list; `do`/`done` bracket the body, and `useradd -m` creates each account with a home directory. Loops close with `done` — `fi` only closes `if`.',
+      },
+      {
+        id: 'd19m2w2', kind: 'missing',
+        prompt: 'Complete the line-by-line user-creation loop so it reads each username from /root/users.txt.',
+        broken: 'while read user; do useradd -m "$user"; [ ___ ] < /root/users.txt',
+        options: ['done', 'fi', 'end', 'exit', 'continue'],
+        explain: 'A `while read` loop is closed with `done`, and `< /root/users.txt` redirects the file into the loop so every line becomes `$user` — the pattern examiners expect for processing files line by line. `fi` closes if-statements; `end` is not bash at all.',
+      },
+      {
+        id: 'd19m2w3', kind: 'mistake',
+        prompt: 'Requirement: "if an argument WAS supplied, process it". The script below has inverted logic — tap the faulty line.',
+        badCmd: '#!/bin/bash\nif [ -z "$1" ]; then\n  echo "Processing $1"\nfi',
+        answerLine: 'if [ -z "$1" ]; then',
+        explain: '`-z` tests for an EMPTY string, so the body runs exactly when NO argument was passed — "Processing $1" would print an empty name. To detect a supplied argument use `-n "$1"`. Keep the spaces inside `[ ]` and the quotes around variables.',
+      },
+      {
+        id: 'd19m2w4', kind: 'chain',
+        prompt: 'In ONE line: make /root/batchadd.sh executable, then — only if that worked — run it from the current directory with /root/users.txt as its first argument.',
+        tiles: ['chmod', '+x', '/root/batchadd.sh', '&&', './batchadd.sh', '/root/users.txt'],
+        answer: ['chmod', '+x', '/root/batchadd.sh', '&&', './batchadd.sh', '/root/users.txt'],
+        distractors: ['||', 'chown', 'sudo', 'done'],
+        explain: '`chmod +x` sets the execute bit and `&&` runs the script only if it succeeded. The explicit `./` is required because the current directory is not in PATH, and `/root/users.txt` arrives inside the script as `$1`.',
+      },
+    ] },
 ];
 
 export const day19: Day = {

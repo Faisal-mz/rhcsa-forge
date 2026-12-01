@@ -1,7 +1,7 @@
 // Progress + settings persistence (localStorage) with export/import
 import type { QuizReport } from './types';
 
-export interface ModuleProgress { slides: boolean; examples: boolean; labs: string[]; }
+export interface ModuleProgress { slides: boolean; examples: boolean; labs: string[]; warmups?: boolean; }
 export interface DayProgress { modules: Record<string, ModuleProgress>; quizBest: number; quizAttempts: number; completed: boolean; }
 export type ExecutionMode = 'sim' | 'ssh';
 export interface VmNodeConfig {
@@ -131,7 +131,7 @@ export function dayProgress(p: Progress, day: number): DayProgress {
 }
 
 export function moduleProgress(p: Progress, day: number, moduleId: string): ModuleProgress {
-  return dayProgress(p, day).modules[moduleId] ?? { slides: false, examples: false, labs: [] };
+  return dayProgress(p, day).modules[moduleId] ?? { slides: false, examples: false, labs: [], warmups: false };
 }
 
 /** consecutive completed days starting at Day 1 — the flame streak */

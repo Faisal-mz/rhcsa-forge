@@ -404,8 +404,72 @@ const b6: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd14m1', title: 'LVM create', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd14m2', title: 'FS types & removal', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd14m1', title: 'LVM create', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd14m1w1', kind: 'build',
+        prompt: 'Build the command that creates a 512M logical volume named lvapp inside the volume group vgapp.',
+        tiles: ['lvcreate', '-L', '512M', '-n', 'lvapp', 'vgapp'],
+        answer: ['lvcreate', '-L', '512M', '-n', 'lvapp', 'vgapp'],
+        distractors: ['-l', '-s 8', '-n 512M', '/dev/vdb1'],
+        explain: '`-L 512M` = fixed size, `-n lvapp` = name, the VG goes last. Lowercase `-l` is for extents/percentages like 100%FREE — the classic exam confusion.',
+      },
+      {
+        id: 'd14m1w2', kind: 'chain',
+        prompt: 'In ONE line: make /dev/vdb1 an LVM physical volume, then create volume group vgapp on it with 8MiB extents.',
+        tiles: ['pvcreate', '/dev/vdb1', '&&', 'vgcreate', '-s', '8', 'vgapp', '/dev/vdb1'],
+        answer: ['pvcreate', '/dev/vdb1', '&&', 'vgcreate', '-s', '8', 'vgapp', '/dev/vdb1'],
+        distractors: ['lvcreate', 'vgextend', '-L', '-s 8 vgapp'],
+        explain: 'vgcreate refuses a raw partition — `pvcreate` stamps the LVM label first. `-s 8` sets 8MiB physical extents; sizes given with -L round UP to whole PEs.',
+      },
+      {
+        id: 'd14m1w3', kind: 'missing',
+        prompt: 'The task says lvbulk must use ALL remaining space in vgbulk. Complete the lvcreate command.',
+        broken: 'lvcreate [ ___ ] -n lvbulk vgbulk',
+        options: ['-l 100%FREE', '-L 100%FREE', '-l 100%VG', '-L 2G', '-l 100%PVS'],
+        explain: 'Lowercase `-l` takes extents/percentages: `-l 100%FREE` consumes every free extent in the VG. Uppercase `-L` is a fixed size — "-L 100%FREE" is not even valid syntax.',
+      },
+      {
+        id: 'd14m1w4', kind: 'mistake',
+        prompt: 'Task: format the new logical volume /dev/vgapp/lvapp as XFS. Both lines ran in order — tap the one that wiped out the whole LVM stack.',
+        badCmd: 'mkfs.xfs /dev/vgapp/lvapp\nmkfs.xfs /dev/vdb1',
+        answerLine: 'mkfs.xfs /dev/vdb1',
+        explain: '/dev/vdb1 is the PV backing the VG — formatting it destroys the LVM metadata and every LV built on it. Always format the LV device: /dev/vgapp/lvapp (or /dev/mapper/vgapp-lvapp).',
+      },
+    ] },
+  { id: 'd14m2', title: 'FS types & removal', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd14m2w1', kind: 'mistake',
+        prompt: 'Task: tear down the vgapp stack (lvapp mounted at /mnt/app). The lines ran in this order — tap the one that FAILED (a tool refused).',
+        badCmd: 'umount /mnt/app\nvgremove vgapp\nlvremove /dev/vgapp/lvapp',
+        answerLine: 'vgremove vgapp',
+        explain: 'vgremove refuses while the VG still contains LVs — the safe order is umount → lvremove → vgremove → pvremove. The tools enforce the order to stop you deleting storage that is still in use.',
+      },
+      {
+        id: 'd14m2w2', kind: 'missing',
+        prompt: 'Complete the command that formats the logical volume /dev/vgbackup/lvbackup as ext4 with the label BACKUPS.',
+        broken: 'mkfs.ext4 -L BACKUPS [ ___ ]',
+        options: ['/dev/vgbackup/lvbackup', '/dev/vdb1', '/dev/mapper', 'vgbackup/lvbackup', '/dev/vgbackup'],
+        explain: 'An LV is addressed as /dev/vgbackup/lvbackup or /dev/mapper/vgbackup-lvbackup. /dev/vdb1 is the physical volume — formatting it would destroy the VG — and "/dev/vgbackup" alone is not a device node.',
+      },
+      {
+        id: 'd14m2w3', kind: 'chain',
+        prompt: 'In ONE line: format the LV /dev/vgbackup/lvbackup as ext4 with label BACKUPS, then prove UUID, type and label with blkid.',
+        tiles: ['mkfs.ext4', '-L', 'BACKUPS', '/dev/vgbackup/lvbackup', '&&', 'blkid', '/dev/vgbackup/lvbackup'],
+        answer: ['mkfs.ext4', '-L', 'BACKUPS', '/dev/vgbackup/lvbackup', '&&', 'blkid', '/dev/vgbackup/lvbackup'],
+        distractors: ['mkfs.xfs', 'vfat', '/dev/vdb1', '-t ext4'],
+        explain: 'Labels are stamped AT FORMAT TIME with `-L`; blkid afterwards prints UUID=, TYPE="ext4" and LABEL="BACKUPS" — exactly what a grader checks and what fstab can reference.',
+      },
+      {
+        id: 'd14m2w4', kind: 'build',
+        prompt: 'Build the command that mounts the logical volume /dev/vgapp/lvapp at /mnt/app (the directory already exists).',
+        tiles: ['mount', '/dev/vgapp/lvapp', '/mnt/app'],
+        answer: ['mount', '/dev/vgapp/lvapp', '/mnt/app'],
+        distractors: ['/dev/vdb1', '/dev/mapper/vgapp', 'lvapp', '-a'],
+        explain: 'Mount the LV device — /dev/vgapp/lvapp or /dev/mapper/vgapp-lvapp — onto the target directory. Mounting /dev/vdb1 would expose the PV, not your filesystem.',
+      },
+    ] },
 ];
 
 export const day14: Day = {

@@ -446,8 +446,76 @@ const b8: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd5m1', title: 'DNF & Repo Files', slides: [s1a, s1b], examples: [e1, e2], labs: [lab1, lab2, lab3] },
-  { id: 'd5m2', title: 'RPM & Flatpak', slides: [s2a, s2b], examples: [e3, e4], labs: [lab4, lab5, lab6] },
+  { id: 'd5m1', title: 'DNF & Repo Files', slides: [s1a, s1b], examples: [e1, e2], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd5m1w1', kind: 'build',
+        prompt: 'Build the command that installs the rsync package from the configured repositories.',
+        tiles: ['dnf', 'install', 'rsync'],
+        answer: ['dnf', 'install', 'rsync'],
+        distractors: ['remove', 'provides', 'repolist', 'rpm -q'],
+        explain: '`dnf install` resolves dependencies from the repos in /etc/yum.repos.d/ and records the package in the rpm database — installed packages survive reboot.',
+      },
+      {
+        id: 'd5m1w2', kind: 'chain',
+        prompt: 'In ONE line: create /etc/yum.repos.d/rhel10.repo starting with the section header [rhel10-baseos], then append the line baseurl=https://servera.example.com/BaseOS without erasing the header.',
+        tiles: ['echo', '"[rhel10-baseos]"', '>', '/etc/yum.repos.d/rhel10.repo', '&&', 'echo', '"baseurl=https://servera.example.com/BaseOS"', '>>', '/etc/yum.repos.d/rhel10.repo'],
+        answer: ['echo', '"[rhel10-baseos]"', '>', '/etc/yum.repos.d/rhel10.repo', '&&', 'echo', '"baseurl=https://servera.example.com/BaseOS"', '>>', '/etc/yum.repos.d/rhel10.repo'],
+        distractors: ['gpgcheck=1', 'dnf repolist', '<<', 'dnf install'],
+        explain: 'The FIRST line of a .repo file must be the [repo-id] header — dnf silently ignores the whole file without it. `>` creates the file with the header; `>>` appends each directive without truncating.',
+      },
+      {
+        id: 'd5m1w3', kind: 'missing',
+        prompt: 'You need to know WHICH package supplies the command mount.nfs. Complete the dnf command that answers this.',
+        broken: 'dnf [ ___ ] mount.nfs',
+        options: ['provides', 'search', 'list', 'install', 'info'],
+        explain: '`dnf provides FILE` finds the package that owns a file or capability (mount.nfs comes from nfs-utils). `search` only matches package names and summaries.',
+      },
+      {
+        id: 'd5m1w4', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'You are building /etc/yum.repos.d/rhel10.repo line by line: first the [rhel10-baseos] header, then gpgcheck=1. One line silently destroys your repo file — tap it.',
+        badCmd: 'echo "[rhel10-baseos]" > /etc/yum.repos.d/rhel10.repo\necho "gpgcheck=1" > /etc/yum.repos.d/rhel10.repo\necho "gpgkey=https://servera.example.com/GPG-KEY" >> /etc/yum.repos.d/rhel10.repo',
+        answerLine: 'echo "gpgcheck=1" > /etc/yum.repos.d/rhel10.repo',
+        answer: [],
+        explain: 'That `>` truncates the file, erasing the [rhel10-baseos] header — and a repo file without its section header is ignored by dnf entirely. Every line after the first must use `>>` to append.',
+      },
+    ] },
+  { id: 'd5m2', title: 'RPM & Flatpak', slides: [s2a, s2b], examples: [e3, e4], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd5m2w1', kind: 'build',
+        prompt: 'Build the rpm command that answers: WHICH installed package owns the file /etc/chrony.conf?',
+        tiles: ['rpm', '-qf', '/etc/chrony.conf'],
+        answer: ['rpm', '-qf', '/etc/chrony.conf'],
+        distractors: ['-ql', '-qi', '-qa', 'dnf provides'],
+        explain: '`-qf FILE` does the reverse lookup file → package. `-ql` lists the files a package installed and `-qi` shows its version/vendor info — three different questions.',
+      },
+      {
+        id: 'd5m2w2', kind: 'missing',
+        prompt: 'Complete the command so it registers the flathub remote system-wide AND can be re-run safely even if the remote already exists.',
+        broken: 'flatpak remote-add [ ___ ] flathub https://flathub.org/repo/flathub.flatpakrepo',
+        options: ['--if-not-exists', '--user', '--app', '--from', '--assumeyes'],
+        explain: '`--if-not-exists` makes remote-add idempotent — re-running it does not error. `--user` would register the remote only for your account instead of system-wide.',
+      },
+      {
+        id: 'd5m2w3', kind: 'mistake',
+        // answer: [] is truthy so the mistake grader's !!answer gate passes
+        prompt: 'The task: install Firefox for ALL users on the system. One command below installs it only for your own account and fails the grading check — tap it.',
+        badCmd: 'flatpak install --user flathub org.mozilla.firefox\nflatpak install flathub org.mozilla.firefox\nflatpak list',
+        answerLine: 'flatpak install --user flathub org.mozilla.firefox',
+        answer: [],
+        explain: '`--user` installs into ~/.local/share/flatpak for one account. As root WITHOUT --user the app lands system-wide under /var/lib/flatpak, which is what EX200 graders inspect.',
+      },
+      {
+        id: 'd5m2w4', kind: 'chain',
+        prompt: 'In ONE line: ask rpm for chrony\'s detailed info (version, vendor), then list every file the package installed — the listing should run only if the package is really installed.',
+        tiles: ['rpm', '-qi', 'chrony', '&&', 'rpm', '-ql', 'chrony'],
+        answer: ['rpm', '-qi', 'chrony', '&&', 'rpm', '-ql', 'chrony'],
+        distractors: ['-qf', '-qa', ';', 'dnf list installed'],
+        explain: '`-qi` shows version/vendor/summary info; `-ql` lists every file the package owns. `&&` means the file listing only runs if the first query confirmed the package exists (exit 0).',
+      },
+    ] },
 ];
 
 export const day05: Day = {

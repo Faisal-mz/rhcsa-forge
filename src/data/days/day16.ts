@@ -361,8 +361,72 @@ const b7: TaskBuilder = (rng: RNG) => {
 };
 
 const modules: Module[] = [
-  { id: 'd16m1', title: 'NFS mounts', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3] },
-  { id: 'd16m2', title: 'autofs', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6] },
+  { id: 'd16m1', title: 'NFS mounts', slides: [s1a, s1b], examples: [e1], labs: [lab1, lab2, lab3],
+    warmups: [
+      {
+        id: 'd16m1w1', kind: 'build',
+        prompt: 'Build the command that mounts the NFS export `serverb:/exports/tools` on `/mnt/tools` right now (runtime only).',
+        tiles: ['mount', '-t', 'nfs', 'serverb:/exports/tools', '/mnt/tools'],
+        answer: ['mount', '-t', 'nfs', 'serverb:/exports/tools', '/mnt/tools'],
+        distractors: ['-a', 'fstab', 'serverb /exports/tools', 'umount'],
+        explain: '`mount -t nfs host:/export /mountpoint` attaches the remote share at runtime. The colon between host and export is mandatory — it is what distinguishes an NFS source from a local device, and `mount -a` would only act on /etc/fstab entries.',
+      },
+      {
+        id: 'd16m1w2', kind: 'missing',
+        prompt: 'An /etc/fstab line for an NFS share is missing the option that stops the boot from stalling while the network comes up. Complete the options field.',
+        broken: 'servera:/exports/content  /mnt/nfs  nfs  defaults, [ ___ ]  0 0',
+        options: ['_netdev', 'noauto', 'ro', 'user', 'nofail'],
+        explain: '`_netdev` marks the entry as a network filesystem, so systemd waits for the network before mounting it. Without it the boot hangs at the fstab step (or drops to emergency mode) because the share is not reachable yet.',
+      },
+      {
+        id: 'd16m1w3', kind: 'mistake',
+        prompt: 'The task: make `servera:/exports/content` a persistent NFS mount on `/mnt/nfs`. One of these two commands is broken — tap it.',
+        badCmd: 'echo "servera:/exports/content  /mnt/nfs  nfs  defaults  0 0" >> /etc/fstab\nmount -a',
+        answerLine: 'echo "servera:/exports/content  /mnt/nfs  nfs  defaults  0 0" >> /etc/fstab',
+        explain: 'The options field `defaults` alone omits `_netdev`, so systemd tries to mount the share before networking is up and the boot stalls. Network filesystems must read `defaults,_netdev`; `mount -a` afterwards is correct for testing the line.',
+      },
+      {
+        id: 'd16m1w4', kind: 'chain',
+        prompt: 'In ONE line: create the mount point `/mnt/nfs` (parents allowed), then mount `servera:/exports/content` there as an NFS filesystem — but only if the directory was created.',
+        tiles: ['mkdir', '-p', '/mnt/nfs', '&&', 'mount', '-t', 'nfs', 'servera:/exports/content', '/mnt/nfs'],
+        answer: ['mkdir', '-p', '/mnt/nfs', '&&', 'mount', '-t', 'nfs', 'servera:/exports/content', '/mnt/nfs'],
+        distractors: ['||', ';', 'nfs4', '-a'],
+        explain: 'The mount point must exist BEFORE mounting, so `mkdir -p` runs first and `&&` only attempts the mount if it succeeded. `mount -t nfs host:/export /mnt/nfs` is the runtime form — for persistence you would also append a `defaults,_netdev` line to /etc/fstab.',
+      },
+    ] },
+  { id: 'd16m2', title: 'autofs', slides: [s2a, s2b], examples: [e2], labs: [lab4, lab5, lab6],
+    warmups: [
+      {
+        id: 'd16m2w1', kind: 'build',
+        prompt: 'Build the ONE line that installs the automounter and then makes it active immediately AND on every future boot.',
+        tiles: ['dnf', 'install', '-y', 'autofs', '&&', 'systemctl', 'enable', '--now', 'autofs'],
+        answer: ['dnf', 'install', '-y', 'autofs', '&&', 'systemctl', 'enable', '--now', 'autofs'],
+        distractors: ['start', 'nfs-utils', 'restart', 'is-active'],
+        explain: '`dnf install -y autofs` provides autofs.service; `enable --now` creates the boot symlink and starts it in one shot. Plain `start` alone dies at the next reboot — and the exam grades persistence, so `enable` is mandatory.',
+      },
+      {
+        id: 'd16m2w2', kind: 'missing',
+        prompt: 'You are writing the master-map snippet for a DIRECT autofs map (the map file /etc/auto.direct holds absolute paths). Complete the line.',
+        broken: 'echo "[ ___ ]  /etc/auto.direct" > /etc/auto.master.d/direct.autofs',
+        options: ['/-', '/mnt', '*', '/etc/auto.master.d', '-direct'],
+        explain: 'Direct maps MUST use the literal key `/-` in the /etc/auto.master.d snippet — that is the special marker meaning "keys are absolute paths in the map file". Any other key makes the absolute entries in /etc/auto.direct match nothing.',
+      },
+      {
+        id: 'd16m2w3', kind: 'mistake',
+        prompt: 'Goal: an INDIRECT wildcard map so `/rhome/<user>` automounts `servera:/rhome/<user>` read-write. One of these two commands is broken — tap it.',
+        badCmd: 'echo "/rhome  /etc/auto.rhome" > /etc/auto.master.d/indirect.autofs\necho "/rhome/*  -rw  servera:/rhome/&" > /etc/auto.rhome',
+        answerLine: 'echo "/rhome/*  -rw  servera:/rhome/&" > /etc/auto.rhome',
+        explain: 'In an INDIRECT map the key column holds the RELATIVE key — `*` for the wildcard — because autofs already knows the parent `/rhome` from the master snippet. The key `/rhome/*` is never requested, so nothing automounts; the line must read `*  -rw  servera:/rhome/&`.',
+      },
+      {
+        id: 'd16m2w4', kind: 'chain',
+        prompt: 'In ONE line: write the master snippet tying the parent directory `/rhome` to the map file `/etc/auto.rhome`, then write the wildcard map line that mounts `servera:/rhome/&` read-write.',
+        tiles: ['echo', '"/rhome  /etc/auto.rhome"', '>', '/etc/auto.master.d/indirect.autofs', '&&', 'echo', '"*  -rw  servera:/rhome/&"', '>', '/etc/auto.rhome'],
+        answer: ['echo', '"/rhome  /etc/auto.rhome"', '>', '/etc/auto.master.d/indirect.autofs', '&&', 'echo', '"*  -rw  servera:/rhome/&"', '>', '/etc/auto.rhome'],
+        distractors: ['/-', '>>', 'restart', 'cat'],
+        explain: 'The master line maps parent directory → map file; the map line `*  -rw  servera:/rhome/&` substitutes the requested key for `&`. `>` overwrites (safe for fresh files) and `&&` chains the second write. Afterwards `systemctl enable --now autofs` is what makes it survive reboot.',
+      },
+    ] },
 ];
 
 export const day16: Day = {

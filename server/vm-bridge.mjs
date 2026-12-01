@@ -45,7 +45,7 @@ export function splitArgs(str = '') {
 }
 
 /** Validate & build safe ssh CLI arguments from a VmNodeConfig */
-export function buildSshArgs(node, { batch = false, tty = false } = {}) {
+export function buildSshArgs(node, { batch = false, tty = false, remoteCmd = '' } = {}) {
   if (!node || typeof node.sshTarget !== 'string') {
     throw new Error('Invalid node configuration: missing sshTarget');
   }
@@ -62,8 +62,17 @@ export function buildSshArgs(node, { batch = false, tty = false } = {}) {
     target = `${u}@${target}`;
   }
 
+  let jumpHost = '';
+  if (node.jumpHost && String(node.jumpHost).trim()) {
+    jumpHost = String(node.jumpHost).trim();
+    if (jumpHost.startsWith('-') || /[\r\n\0]/.test(jumpHost)) {
+      throw new Error(`Invalid jumpHost "${jumpHost}"`);
+    }
+  }
+
   const extra = node.extraArgs && String(node.extraArgs).trim() ? splitArgs(String(node.extraArgs).trim()) : [];
-  const hasPassword = typeof node.password === 'string' && node.password.length > 0;
+  const hasPassword = (typeof node.password === 'string' && node.password.length > 0)
+    || (typeof node.jumpPassword === 'string' && node.jumpPassword.length > 0);
 
   const args = [];
   if (tty) args.push('-tt');
@@ -74,25 +83,18 @@ export function buildSshArgs(node, { batch = false, tty = false } = {}) {
     args.push('-o', 'StrictHostKeyChecking=accept-new');
   }
   if (hasPassword) {
-    args.push('-o', 'NumberOfPasswordPrompts=2');
+    args.push('-o', 'NumberOfPasswordPrompts=3');
   } else if (batch) {
     args.push('-o', 'BatchMode=yes');
   }
 
-  if (node.jumpHost && String(node.jumpHost).trim()) {
-    const j = String(node.jumpHost).trim();
-    if (j.startsWith('-') || /[\r\n\0]/.test(j)) {
-      throw new Error(`Invalid jumpHost "${j}"`);
-    }
-    args.push('-J', j);
-  }
-
+  let portNum = '';
   if (node.port && String(node.port).trim()) {
     const p = Number(String(node.port).trim());
     if (!Number.isInteger(p) || p < 1 || p > 65535) {
       throw new Error(`Invalid SSH port "${node.port}"`);
     }
-    args.push('-p', String(p));
+    portNum = String(p);
   }
 
   if (node.identityFile && String(node.identityFile).trim()) {
@@ -107,7 +109,26 @@ export function buildSshArgs(node, { batch = false, tty = false } = {}) {
     args.push(...extra);
   }
 
+  // Chained SSH mode: connect to jumpHost and let jumpHost run `ssh target` (uses jumpHost's own keys/network)
+  if (jumpHost && node.jumpViaExec) {
+    args.push('--', jumpHost);
+    const innerParts = ['ssh', '-T', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new'];
+    if (portNum) innerParts.push('-p', portNum);
+    innerParts.push('--', shellQuote(target));
+    if (remoteCmd) innerParts.push(shellQuote(remoteCmd));
+    args.push(innerParts.join(' '));
+    return args;
+  }
+
+  if (jumpHost) {
+    args.push('-J', jumpHost);
+  }
+  if (portNum) {
+    args.push('-p', portNum);
+  }
+
   args.push('--', target);
+  if (remoteCmd) args.push(remoteCmd);
   return args;
 }
 
@@ -117,17 +138,21 @@ function nodeFingerprint(node) {
     node.sshTarget,
     node.user || '',
     node.jumpHost || '',
+    !!node.jumpViaExec,
     node.port || '',
     node.identityFile || '',
     node.extraArgs || '',
     !!node.useSudo,
     !!node.password,
+    !!node.jumpPassword,
   ]);
 }
 
-/** Create an ephemeral SSH_ASKPASS helper when node.password is supplied */
+/** Create an ephemeral prompt-aware SSH_ASKPASS helper when password/jumpPassword is supplied */
 function prepareSshEnv(node) {
-  if (!node || typeof node.password !== 'string' || !node.password.length) {
+  const hasPass = typeof node?.password === 'string' && node.password.length > 0;
+  const hasJumpPass = typeof node?.jumpPassword === 'string' && node.jumpPassword.length > 0;
+  if (!hasPass && !hasJumpPass) {
     return { env: process.env, cleanup: () => {} };
   }
   const id = crypto.randomBytes(6).toString('hex');
@@ -135,16 +160,31 @@ function prepareSshEnv(node) {
   const createdFiles = [];
   let askpassPath;
 
+  const jsCode = [
+    'const prompt = (process.argv.slice(2).join(" ") || "").toLowerCase();',
+    'const jh = (process.env.RHCSA_JUMP_HOST || "").toLowerCase();',
+    'const jBare = jh.includes("@") ? jh.split("@").pop() : jh;',
+    'if (prompt.includes("continue connecting") || prompt.includes("yes/no")) {',
+    '  process.stdout.write("yes\\n");',
+    '} else if (jBare && prompt.includes(jBare) && process.env.RHCSA_JUMP_PASS) {',
+    '  process.stdout.write(process.env.RHCSA_JUMP_PASS + "\\n");',
+    '} else {',
+    '  process.stdout.write((process.env.RHCSA_SSH_PASS || process.env.RHCSA_JUMP_PASS || "") + "\\n");',
+    '}',
+  ].join('\n');
+
+  const jsPath = path.join(tmpDir, `rhcsa-ap-${id}.cjs`);
+  fs.writeFileSync(jsPath, jsCode + '\n', { mode: 0o600 });
+  createdFiles.push(jsPath);
+
   if (process.platform === 'win32') {
-    const jsPath = path.join(tmpDir, `rhcsa-ap-${id}.cjs`);
     const cmdPath = path.join(tmpDir, `rhcsa-ap-${id}.cmd`);
-    fs.writeFileSync(jsPath, 'process.stdout.write(process.env.RHCSA_SSH_PASS || "");\n', { mode: 0o600 });
-    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}"\r\n`, { mode: 0o700 });
-    createdFiles.push(jsPath, cmdPath);
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, { mode: 0o700 });
+    createdFiles.push(cmdPath);
     askpassPath = cmdPath;
   } else {
     const shPath = path.join(tmpDir, `rhcsa-ap-${id}.sh`);
-    fs.writeFileSync(shPath, '#!/bin/sh\nprintf "%s\\n" "$RHCSA_SSH_PASS"\n', { mode: 0o700 });
+    fs.writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, { mode: 0o700 });
     createdFiles.push(shPath);
     askpassPath = shPath;
   }
@@ -154,7 +194,9 @@ function prepareSshEnv(node) {
     SSH_ASKPASS: askpassPath,
     SSH_ASKPASS_REQUIRE: 'force',
     DISPLAY: process.env.DISPLAY || 'rhcsa-forge:0',
-    RHCSA_SSH_PASS: node.password,
+    RHCSA_JUMP_HOST: node.jumpHost ? String(node.jumpHost).trim() : '',
+    RHCSA_JUMP_PASS: hasJumpPass ? node.jumpPassword : '',
+    RHCSA_SSH_PASS: hasPass ? node.password : '',
   };
 
   return {
@@ -176,12 +218,11 @@ function runSshOnce(node, remoteCmd, { stdinData = '', timeoutMs = 30000, batch 
   return new Promise((resolve, reject) => {
     let args;
     try {
-      args = buildSshArgs(node, { batch });
+      args = buildSshArgs(node, { batch, remoteCmd });
     } catch (err) {
       reject(err);
       return;
     }
-    args.push(remoteCmd);
 
     const { env, cleanup } = prepareSshEnv(node);
     const child = spawn(SSH_BIN, args, { shell: false, env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -238,9 +279,8 @@ function getOrCreateSession(sessionId, node) {
   }
   if (existing) destroySession(key);
 
-  const args = buildSshArgs(node, { batch: true });
   const remoteShell = node.useSudo ? 'sudo -n bash -s' : 'bash -s';
-  args.push(remoteShell);
+  const args = buildSshArgs(node, { batch: true, remoteCmd: remoteShell });
 
   const { env, cleanup: envCleanup } = prepareSshEnv(node);
   const child = spawn(SSH_BIN, args, { shell: false, env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -350,13 +390,32 @@ async function setupSshKey(node) {
   if (!pubKey) throw new Error(`Public key file ${pubPath} is empty`);
 
   const installCmd = 'umask 077 && mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys';
-  const res = await runSshOnce(node, installCmd, { stdinData: pubKey + '\n', timeoutMs: 20000 });
-  if (res.code !== 0) {
-    throw new Error(res.stderr.trim() || `Key install failed (exit ${res.code})`);
+
+  // If a Jump Host is configured, install our public key on the Jump Host first so hop 1 is also passwordless
+  if (node.jumpHost && String(node.jumpHost).trim()) {
+    const jumpNode = {
+      id: `${node.id || 'node'}-jump`,
+      sshTarget: String(node.jumpHost).trim(),
+      identityFile: node.identityFile,
+      extraArgs: node.extraArgs,
+      password: node.jumpPassword || node.password || '',
+    };
+    const jRes = await runSshOnce(jumpNode, installCmd, { stdinData: pubKey + '\n', timeoutMs: 20000 });
+    if (jRes.code !== 0 && node.jumpViaExec) {
+      throw new Error(`Jump host key install failed: ${jRes.stderr.trim() || `exit ${jRes.code}`}`);
+    }
+  }
+
+  // Install on the target VM (skip if chained SSH uses jump host's own key to reach target)
+  if (!node.jumpViaExec) {
+    const res = await runSshOnce(node, installCmd, { stdinData: pubKey + '\n', timeoutMs: 20000 });
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim() || `Key install failed (exit ${res.code})`);
+    }
   }
 
   // Verify passwordless login without password
-  const verifyNode = { ...node, password: '' };
+  const verifyNode = { ...node, password: '', jumpPassword: '' };
   const check = await runSshOnce(verifyNode, 'hostname -f 2>/dev/null || hostname', { timeoutMs: 10000, batch: true });
   return {
     ok: true,

@@ -23,6 +23,7 @@ export default function App() {
   const [manCmd, setManCmd] = useState<string | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nodePasswords, setNodePasswords] = useState<Record<string, string>>({});
+  const [nodeJumpPasswords, setNodeJumpPasswords] = useState<Record<string, string>>({});
 
   useEffect(() => { saveProgress(progress); }, [progress]);
 
@@ -172,11 +173,15 @@ export default function App() {
     activeNodeId: progress.settings.activeNodeId,
     realRebootOnGrade: progress.settings.realRebootOnGrade,
     nodePasswords,
+    nodeJumpPasswords,
     setNodePassword: (nodeId: string, password: string) =>
       setNodePasswords(prev => ({ ...prev, [nodeId]: password })),
+    setNodeJumpPassword: (nodeId: string, password: string) =>
+      setNodeJumpPasswords(prev => ({ ...prev, [nodeId]: password })),
     withNodePassword: (node: typeof progress.settings.vmNodes[number]) => ({
       ...node,
       password: nodePasswords[node.id] || '',
+      jumpPassword: nodeJumpPasswords[node.id] || '',
     }),
     setExecutionMode: (mode: 'sim' | 'ssh') => setProgress(p => ({ ...p, settings: { ...p.settings, executionMode: mode } })),
     setActiveNodeId: (nodeId: string) => setProgress(p => ({ ...p, settings: { ...p.settings, activeNodeId: nodeId } })),
@@ -189,6 +194,7 @@ export default function App() {
     progress.settings.activeNodeId,
     progress.settings.realRebootOnGrade,
     nodePasswords,
+    nodeJumpPasswords,
   ]);
 
   return (

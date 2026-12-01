@@ -79,7 +79,11 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
   }
 
   function runtimeNode(node: VmNodeConfig) {
-    return { ...node, password: vmCfg.nodePasswords[node.id] || '' };
+    return {
+      ...node,
+      password: vmCfg.nodePasswords[node.id] || '',
+      jumpPassword: vmCfg.nodeJumpPasswords[node.id] || '',
+    };
   }
 
   async function runNodeTest(node: VmNodeConfig) {
@@ -308,6 +312,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                     const ks = keySetupMsg[node.id];
                     const isActive = activeNodeId === node.id;
                     const pw = vmCfg.nodePasswords[node.id] ?? '';
+                    const jpw = vmCfg.nodeJumpPasswords[node.id] ?? '';
                     const isAdv = !!advOpen[node.id];
                     return (
                       <div key={node.id} className={`rounded-xl border p-2.5 space-y-2 ${isActive ? 'border-[#58cc02]/70 bg-[#58cc02]/5' : 'border-stroke bg-surface'}`}>
@@ -367,11 +372,33 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                             type="password"
                             value={pw}
                             onChange={e => vmCfg.setNodePassword(node.id, e.target.value)}
-                            placeholder="Password (memory-only, optional)"
+                            placeholder="VM Password (memory-only, optional)"
                             className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
-                            title="Optional session password (never saved to browser storage)"
+                            title="Target VM SSH password (never saved to browser storage)"
                           />
                         </div>
+
+                        {!!(node.jumpHost && node.jumpHost.trim()) && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 items-center">
+                            <input
+                              type="password"
+                              value={jpw}
+                              onChange={e => vmCfg.setNodeJumpPassword(node.id, e.target.value)}
+                              placeholder="Jump Host Password (if different from VM)"
+                              className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                              title="Separate password for Jump Host (never saved to browser storage)"
+                            />
+                            <label className="flex items-center gap-1.5 text-[11px] text-text-mid cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={!!node.jumpViaExec}
+                                onChange={e => updateNode(node.id, { jumpViaExec: e.target.checked })}
+                                className="accent-[#58cc02]"
+                              />
+                              Chained SSH (jump host already has key to VM)
+                            </label>
+                          </div>
+                        )}
 
                         <div className="flex items-center gap-2 flex-wrap">
                           <button

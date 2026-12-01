@@ -53,10 +53,19 @@ console.log('== SSH Bridge Args & Validation ==');
     && argsCustom[argsCustom.length - 1] === 'root@172.16.0.111');
 
   const argsWithPw = buildSshArgs({
-    id: 'pw', label: 'pw', sshTarget: '172.16.0.111', user: 'root', password: 'secret',
+    id: 'pw', label: 'pw', sshTarget: '172.16.0.111', user: 'root', password: 'secret', jumpHost: '192.168.10.2', jumpPassword: 'jsec',
   }, { batch: true });
-  t('buildSshArgs omits BatchMode and enables NumberOfPasswordPrompts when password is provided',
-    !argsWithPw.includes('BatchMode=yes') && argsWithPw.includes('NumberOfPasswordPrompts=2'));
+  t('buildSshArgs omits BatchMode and enables NumberOfPasswordPrompts when password/jumpPassword is provided',
+    !argsWithPw.includes('BatchMode=yes') && argsWithPw.includes('NumberOfPasswordPrompts=3'));
+
+  const argsChained = buildSshArgs({
+    id: 'ch', label: 'ch', sshTarget: '172.16.0.111', user: 'root', jumpHost: 'root@192.168.10.2', jumpViaExec: true,
+  }, { batch: true, remoteCmd: 'hostname' });
+  t('buildSshArgs supports jumpViaExec chained SSH mode',
+    !argsChained.includes('-J')
+    && argsChained[argsChained.length - 2] === 'root@192.168.10.2'
+    && argsChained[argsChained.length - 1].includes("ssh -T")
+    && argsChained[argsChained.length - 1].includes("'root@172.16.0.111'"));
 
   const cfgBlock = buildManagedSshConfigBlock([
     { id: 'n1', label: 'labA', sshTarget: '172.16.0.111', user: 'root', jumpHost: '192.168.10.2' },

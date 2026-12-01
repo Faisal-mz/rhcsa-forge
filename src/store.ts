@@ -10,6 +10,7 @@ export interface VmNodeConfig {
   sshTarget: string;
   user?: string;
   jumpHost?: string;
+  jumpViaExec?: boolean;
   port?: string;
   identityFile?: string;
   extraArgs?: string;

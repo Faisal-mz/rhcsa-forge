@@ -10,7 +10,9 @@ export interface VmContextValue {
   activeNodeId: string;
   realRebootOnGrade: boolean;
   nodePasswords: Record<string, string>;
+  nodeJumpPasswords: Record<string, string>;
   setNodePassword: (nodeId: string, password: string) => void;
+  setNodeJumpPassword: (nodeId: string, password: string) => void;
   withNodePassword: (node: VmNodeConfig) => VmNodeRuntime;
   setExecutionMode: (mode: ExecutionMode) => void;
   setActiveNodeId: (nodeId: string) => void;
@@ -25,7 +27,9 @@ const DEFAULT_VALUE: VmContextValue = {
   activeNodeId: 'node1',
   realRebootOnGrade: false,
   nodePasswords: {},
+  nodeJumpPasswords: {},
   setNodePassword: () => {},
+  setNodeJumpPassword: () => {},
   withNodePassword: node => node,
   setExecutionMode: () => {},
   setActiveNodeId: () => {},

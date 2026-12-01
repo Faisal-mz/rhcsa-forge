@@ -16,8 +16,9 @@ export interface BridgeHealth {
 }
 
 export interface VmNodeRuntime extends VmNodeConfig {
-  /** Session-only password (kept in memory only, never persisted to localStorage) */
+  /** Session-only passwords (kept in memory only, never persisted to localStorage) */
   password?: string;
+  jumpPassword?: string;
 }
 
 export interface SetupKeyResult {

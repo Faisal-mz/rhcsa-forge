@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
-  X, Download, Upload, KeyRound, Unlock, Server, Monitor, Plus, Trash2, CheckCircle2, AlertCircle, RefreshCw, Copy,
+  X, Download, Upload, KeyRound, Unlock, Server, Monitor, Plus, Trash2,
+  CheckCircle2, AlertCircle, RefreshCw, Copy, Key, FileText, ChevronDown,
 } from 'lucide-react';
 import {
   defaultVmNodes,
@@ -10,7 +11,16 @@ import {
   type Progress,
   type VmNodeConfig,
 } from '../store';
-import { checkBridgeHealth, getBridgeLaunchCommands, testVmNode, type BridgeHealth, type VmTestResult } from '../engine/vmAdapter';
+import { useVmSettings } from '../context/VmContext';
+import {
+  checkBridgeHealth,
+  getBridgeLaunchCommands,
+  saveManagedSshConfig,
+  setupVmSshKey,
+  testVmNode,
+  type BridgeHealth,
+  type VmTestResult,
+} from '../engine/vmAdapter';
 import { Btn3D } from './ui';
 
 interface Props {
@@ -20,6 +30,7 @@ interface Props {
 }
 
 export default function SettingsModal({ progress, onChange, onClose }: Props) {
+  const vmCfg = useVmSettings();
   const [key, setKey] = useState(progress.settings.openRouterKey);
   const [model, setModel] = useState(progress.settings.openRouterModel);
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(progress.settings.executionMode);
@@ -32,6 +43,9 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
   const [bridgeStatus, setBridgeStatus] = useState<BridgeHealth | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(false);
   const [nodeTests, setNodeTests] = useState<Record<string, VmTestResult & { testing?: boolean }>>({});
+  const [keySetupMsg, setKeySetupMsg] = useState<Record<string, { ok: boolean; text: string; busy?: boolean }>>({});
+  const [advOpen, setAdvOpen] = useState<Record<string, boolean>>({});
+  const [sshCfgMsg, setSshCfgMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState('');
   const bridgeCmds = getBridgeLaunchCommands();
@@ -64,10 +78,36 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
     setCheckingBridge(false);
   }
 
+  function runtimeNode(node: VmNodeConfig) {
+    return { ...node, password: vmCfg.nodePasswords[node.id] || '' };
+  }
+
   async function runNodeTest(node: VmNodeConfig) {
     setNodeTests(prev => ({ ...prev, [node.id]: { ok: false, testing: true } }));
-    const res = await testVmNode(vmBridgeUrl, vmBridgeToken, node);
+    const res = await testVmNode(vmBridgeUrl, vmBridgeToken, runtimeNode(node));
     setNodeTests(prev => ({ ...prev, [node.id]: { ...res, testing: false } }));
+  }
+
+  async function runKeySetup(node: VmNodeConfig) {
+    setKeySetupMsg(prev => ({ ...prev, [node.id]: { ok: false, text: 'Installing SSH key…', busy: true } }));
+    const res = await setupVmSshKey(vmBridgeUrl, vmBridgeToken, runtimeNode(node));
+    setKeySetupMsg(prev => ({
+      ...prev,
+      [node.id]: {
+        ok: res.ok && !!res.passwordless,
+        text: res.ok ? (res.note || 'Key installed') : (res.error || 'Key install failed'),
+        busy: false,
+      },
+    }));
+    if (res.ok && res.passwordless) {
+      void runNodeTest(node);
+    }
+  }
+
+  async function writeSshConfigToDisk() {
+    setSshCfgMsg('Writing ~/.ssh/config…');
+    const res = await saveManagedSshConfig(vmBridgeUrl, vmBridgeToken, vmNodes);
+    setSshCfgMsg(res.ok ? `✓ Saved managed Host blocks to ${res.path}` : `✗ ${res.error}`);
   }
 
   function updateNode(id: string, patch: Partial<VmNodeConfig>) {
@@ -79,7 +119,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
     const id = `node${idx}-${Math.random().toString(36).slice(2, 5)}`;
     setVmNodes(prev => [
       ...prev,
-      { id, label: `node${idx}`, sshTarget: '', port: '', identityFile: '', extraArgs: '', useSudo: false },
+      { id, label: `node${idx}`, sshTarget: '', user: 'root', jumpHost: '', port: '', identityFile: '', extraArgs: '', useSudo: false },
     ]);
   }
 
@@ -159,7 +199,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                 <Server size={15} className="text-[#58cc02]" /> Live SSH VMs
               </div>
               <div className="text-xs text-text-low mt-1">
-                Connect real RHEL VMs via your SSH config (e.g. <code className="font-mono">ssh labA</code> / <code className="font-mono">ssh labB</code>).
+                Connect directly by IP + optional Jump Host, or use <code className="font-mono">ssh labA</code> / <code className="font-mono">labB</code>.
               </div>
             </button>
           </div>
@@ -169,7 +209,7 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
               {/* Bridge info */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-extrabold text-text-hi">Local SSH Bridge</span>
+                  <span className="text-xs font-extrabold text-text-hi">1. Start Local SSH Bridge</span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <a
                       href={bridgeCmds.scriptUrl}
@@ -192,8 +232,22 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                     </Btn3D>
                   </div>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    value={vmBridgeUrl}
+                    onChange={e => setVmBridgeUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:8787"
+                    className="in-code sm:col-span-2 px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                  />
+                  <input
+                    value={vmBridgeToken}
+                    onChange={e => setVmBridgeToken(e.target.value)}
+                    placeholder="optional token"
+                    className="in-code px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                  />
+                </div>
                 <div className="rounded-lg border border-stroke bg-surface p-2 space-y-1">
-                  <div className="text-[11px] text-text-low">Using the deployed web app without cloning the repo? Run once in your terminal (Node 18+):</div>
+                  <div className="text-[11px] text-text-low">No repo clone needed — run in any terminal with Node 18+:</div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
@@ -211,20 +265,6 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    value={vmBridgeUrl}
-                    onChange={e => setVmBridgeUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:8787"
-                    className="in-code sm:col-span-2 px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                  />
-                  <input
-                    value={vmBridgeToken}
-                    onChange={e => setVmBridgeToken(e.target.value)}
-                    placeholder="optional token"
-                    className="in-code px-3 py-1.5 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                  />
-                </div>
                 {bridgeStatus && (
                   <div className={`flex items-center gap-1.5 text-xs ${bridgeStatus.ok ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
                     {bridgeStatus.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
@@ -237,26 +277,38 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
 
               {/* VM Node list */}
               <div className="border-t border-stroke pt-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-text-hi">VM Nodes (your SSH targets / aliases)</span>
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-extrabold text-text-hi">2. Connect Your VMs (no ~/.ssh/config editing needed)</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => void writeSshConfigToDisk()}
+                      className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border border-stroke text-text-mid hover:text-text-hi"
+                      title="Optionally generate clean Host entries in ~/.ssh/config"
+                    >
+                      <FileText size={11} /> Save to ~/.ssh/config
+                    </button>
                     <button
                       type="button"
                       onClick={() => { const def = defaultVmNodes(); setVmNodes(def); setActiveNodeId(def[0].id); }}
                       className="text-[11px] px-2 py-0.5 rounded border border-stroke text-text-low hover:text-text-hi"
                     >
-                      Reset labA/labB
+                      Reset Defaults
                     </button>
                     <Btn3D variant="slate" size="sm" onClick={addNode}>
                       <Plus size={12} /> Add Node
                     </Btn3D>
                   </div>
                 </div>
+                {sshCfgMsg && <div className="text-[11px] text-text-mid">{sshCfgMsg}</div>}
 
                 <div className="space-y-2.5">
                   {vmNodes.map(node => {
                     const test = nodeTests[node.id];
+                    const ks = keySetupMsg[node.id];
                     const isActive = activeNodeId === node.id;
+                    const pw = vmCfg.nodePasswords[node.id] ?? '';
+                    const isAdv = !!advOpen[node.id];
                     return (
                       <div key={node.id} className={`rounded-xl border p-2.5 space-y-2 ${isActive ? 'border-[#58cc02]/70 bg-[#58cc02]/5' : 'border-stroke bg-surface'}`}>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -274,24 +326,23 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                             value={node.label}
                             onChange={e => updateNode(node.id, { label: e.target.value })}
                             placeholder="node1"
+                            className="in-code w-24 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                            title="Node display name (e.g. node1, node2)"
+                          />
+                          <input
+                            value={node.user ?? ''}
+                            onChange={e => updateNode(node.id, { user: e.target.value })}
+                            placeholder="user (e.g. root)"
                             className="in-code w-28 px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                            title="Node display label (e.g. node1, node2)"
+                            title="SSH username (leave blank if using ~/.ssh/config alias)"
                           />
                           <input
                             value={node.sshTarget}
                             onChange={e => updateNode(node.id, { sshTarget: e.target.value })}
-                            placeholder="labA or root@192.168.122.10"
-                            className="in-code flex-1 min-w-[160px] px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
-                            title="SSH host alias from ~/.ssh/config or user@host"
+                            placeholder="IP or alias (172.16.0.111 or labA)"
+                            className="in-code flex-1 min-w-[150px] px-2 py-1 text-xs text-text-hi outline-none focus:border-[#1cb0f6]"
+                            title="IP address, hostname, or ~/.ssh/config alias"
                           />
-                          <button
-                            type="button"
-                            onClick={() => void runNodeTest(node)}
-                            disabled={test?.testing || !node.sshTarget.trim()}
-                            className="px-2.5 py-1 rounded-lg border border-[#1cb0f6]/60 text-[11px] font-bold text-[#1cb0f6] hover:bg-[#1cb0f6]/10 disabled:opacity-40"
-                          >
-                            {test?.testing ? 'Testing…' : 'Test SSH'}
-                          </button>
                           {vmNodes.length > 1 && (
                             <button
                               type="button"
@@ -303,35 +354,92 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
                             </button>
                           )}
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                           <input
-                            value={node.port ?? ''}
-                            onChange={e => updateNode(node.id, { port: e.target.value })}
-                            placeholder="port (optional)"
+                            value={node.jumpHost ?? ''}
+                            onChange={e => updateNode(node.id, { jumpHost: e.target.value })}
+                            placeholder="Jump Host optional (e.g. root@192.168.10.2)"
                             className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                            title="Optional ProxyJump / bastion host"
                           />
                           <input
-                            value={node.identityFile ?? ''}
-                            onChange={e => updateNode(node.id, { identityFile: e.target.value })}
-                            placeholder="-i ~/.ssh/id_ed25519"
+                            type="password"
+                            value={pw}
+                            onChange={e => vmCfg.setNodePassword(node.id, e.target.value)}
+                            placeholder="Password (memory-only, optional)"
                             className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
-                          />
-                          <input
-                            value={node.extraArgs ?? ''}
-                            onChange={e => updateNode(node.id, { extraArgs: e.target.value })}
-                            placeholder="extra ssh args (e.g. -J jump)"
-                            className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                            title="Optional session password (never saved to browser storage)"
                           />
                         </div>
-                        <label className="flex items-center gap-2 text-[11px] text-text-mid cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={!!node.useSudo}
-                            onChange={e => updateNode(node.id, { useSudo: e.target.checked })}
-                            className="accent-[#58cc02]"
-                          />
-                          Use passwordless <code className="font-mono">sudo -n</code> for root shell &amp; inspection (enable if SSH user is non-root like <code className="font-mono">student</code>/<code className="font-mono">kiosk</code>)
-                        </label>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => void runNodeTest(node)}
+                            disabled={test?.testing || !node.sshTarget.trim()}
+                            className="px-2.5 py-1 rounded-lg border border-[#1cb0f6]/60 text-[11px] font-bold text-[#1cb0f6] hover:bg-[#1cb0f6]/10 disabled:opacity-40"
+                          >
+                            {test?.testing ? 'Testing…' : 'Test SSH'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void runKeySetup(node)}
+                            disabled={ks?.busy || !node.sshTarget.trim()}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#58cc02]/60 text-[11px] font-bold text-[#58cc02] hover:bg-[#58cc02]/10 disabled:opacity-40"
+                            title="Generates local ~/.ssh/id_ed25519 if needed and installs it on this VM for passwordless login"
+                          >
+                            <Key size={11} /> {ks?.busy ? 'Setting up…' : '1-Click Setup SSH Key'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAdvOpen(p => ({ ...p, [node.id]: !p[node.id] }))}
+                            className="flex items-center gap-1 text-[11px] text-text-low hover:text-text-hi ml-auto"
+                          >
+                            Advanced <ChevronDown size={12} className={`transition-transform ${isAdv ? 'rotate-180' : ''}`} />
+                          </button>
+                        </div>
+
+                        {isAdv && (
+                          <div className="space-y-1.5 pt-1 border-t border-stroke/60">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                              <input
+                                value={node.port ?? ''}
+                                onChange={e => updateNode(node.id, { port: e.target.value })}
+                                placeholder="port (optional)"
+                                className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                              />
+                              <input
+                                value={node.identityFile ?? ''}
+                                onChange={e => updateNode(node.id, { identityFile: e.target.value })}
+                                placeholder="-i ~/.ssh/id_ed25519"
+                                className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                              />
+                              <input
+                                value={node.extraArgs ?? ''}
+                                onChange={e => updateNode(node.id, { extraArgs: e.target.value })}
+                                placeholder="extra ssh args"
+                                className="in-code px-2 py-1 text-[11px] text-text-mid outline-none focus:border-[#1cb0f6]"
+                              />
+                            </div>
+                            <label className="flex items-center gap-2 text-[11px] text-text-mid cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={!!node.useSudo}
+                                onChange={e => updateNode(node.id, { useSudo: e.target.checked })}
+                                className="accent-[#58cc02]"
+                              />
+                              Use passwordless <code className="font-mono">sudo -n</code> (only needed for non-root SSH users)
+                            </label>
+                          </div>
+                        )}
+
+                        {ks && !ks.busy && (
+                          <div className={`text-[11px] flex items-center gap-1.5 ${ks.ok ? 'text-[#58cc02]' : 'text-[#ffc800]'}`}>
+                            {ks.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                            {ks.text}
+                          </div>
+                        )}
                         {test && !test.testing && (
                           <div className={`text-[11px] flex items-center gap-1.5 ${test.ok ? 'text-[#58cc02]' : 'text-[#ff4b4b]'}`}>
                             {test.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
@@ -390,6 +498,10 @@ export default function SettingsModal({ progress, onChange, onClose }: Props) {
             </label>
           </div>
           {importMsg && <div className="text-xs mt-1.5 text-text-mid">{importMsg}</div>}
+        </div>
+
+        <div className="border-t-2 border-stroke pt-3 text-[11px] text-text-low leading-relaxed">
+          Independent study tool — not affiliated with or endorsed by Red Hat, Inc. Red Hat®, RHEL®, RHCSA®, and EX200 are trademarks of Red Hat, Inc. Practice scores do not guarantee passing the official exam.
         </div>
 
         <Btn3D variant="green" size="md" className="w-full" onClick={save}>Save Settings</Btn3D>

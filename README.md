@@ -13,7 +13,8 @@ Everything works **offline and deterministically** — no API key required. An o
 **Local:**
 ```bash
 npm install
-npm run dev        # → http://localhost:5173
+npm run dev        # → http://localhost:5173 (web simulator)
+npm run dev:vm     # → Vite + SSH VM bridge together on :5173 & :8787
 ```
 
 Other commands:
@@ -21,22 +22,23 @@ Other commands:
 ```bash
 npm run build      # strict typecheck + production bundle (dist/)
 npm run typecheck  # tsc --noEmit only
-npm test           # engine smoke tests + full 20-day curriculum integration + 152-solution e2e sweep
-npm run vm-bridge  # start local SSH VM bridge on http://127.0.0.1:8787 for real VMs (labA/labB/custom)
+npm test           # engine smoke tests + curriculum + e2e + vim + vm-bridge tests
+npm run vm-bridge  # start local SSH VM bridge on http://127.0.0.1:8787 for real VMs
 ```
 
-## Live SSH VM Mode (Optional — connect real VMs like `ssh labA` / `ssh labB`)
+## Live SSH VM Mode (Optional — connect real VMs like `172.16.0.111` or `ssh labA` / `ssh labB`)
 
-Instead of using only the built-in browser simulator, you can optionally connect **real RHEL VMs** over SSH (`node1` → `ssh labA`, `node2` → `ssh labB`, or any custom SSH host/user/port/key you configure):
+Instead of using only the built-in browser simulator, you can optionally connect **real RHEL-compatible VMs** over SSH — either directly in the UI with **User + IP/Host + Jump Host + Password / 1-Click SSH Key Setup** (no manual `~/.ssh/config` editing needed), or using existing `~/.ssh/config` aliases (`labA` / `labB`):
 
-1. Ensure your VMs are reachable via your local `ssh` binary (e.g. `ssh labA` and `ssh labB` in `~/.ssh/config`, or `root@192.168.122.x`).
-2. Start the zero-dependency local SSH bridge:
+1. Start the zero-dependency local SSH bridge (or use `npm run dev:vm` locally, or download `vm-bridge.mjs` directly from the deployed UI):
    ```bash
    npm run vm-bridge
    ```
    *(Optional env vars: `PORT=8787`, `HOST=127.0.0.1`, `RHCSA_SSH_BIN=ssh`, `RHCSA_BRIDGE_TOKEN=...`)*
-3. Open **Settings** (or click the **use VM** button in the terminal toolbar), switch **Lab & Exam Execution Backend** to **Live SSH VMs**, configure/add your own VM nodes, click **Test SSH**, and save.
-4. Use the node switcher pills (`node1 (labA)`, `node2 (labB)`, …) in the terminal toolbar to run commands directly on each VM, edit remote files in modal Vim (`vim /etc/fstab`), optionally stage task prerequisites (`stage lab`), and grade directly against the live VM state (with optional real `systemctl reboot` verification on Quizzes/Mock Exams).
+2. In the app, click **Live VMs** on the Dashboard (or **Configure SSH VMs** / **Settings**).
+3. Enter your **User** (e.g. `root`), **Host/IP or alias** (e.g. `172.16.0.111` or `labA`), optional **Jump Host** (e.g. `root@192.168.10.2`), and optional **session-only password** (kept only in memory, never saved to storage).
+4. Click **1-Click Setup SSH Key** to automatically create/install your local public key for passwordless login (or click **Save to ~/.ssh/config** to write clean `Host` entries), then click **Test SSH**.
+5. Use the node switcher pills (`node1`, `node2`, …) in the terminal toolbar to run commands directly on each VM, edit remote files in modal Vim (`vim /etc/fstab`), optionally stage task prerequisites (`stage lab`), and grade directly against the live VM state (with optional real `systemctl reboot` verification on Quizzes/Mock Exams).
 
 ## What it covers (Days 1–20)
 
@@ -82,7 +84,7 @@ Every module enforces the flow:
 
 ## Platform features
 
-- **Duolingo-style learning path** — winding 20-day map in 4 color-coded units, 3D pushable day nodes, streak/XP/quests HUD, Daylight & Dark themes.
+- **Gamified learning path** — winding 20-day map in 4 color-coded units, 3D pushable day nodes, streak/XP/quests HUD, Daylight & Dark themes.
 - **Real modal Vim** — CodeMirror 6 + `@replit/codemirror-vim` whenever you type `vim` in the simulator: NORMAL/INSERT/VISUAL modes, `:w` / `:q` / `:q!` / `:wq` / `:x` / `ZZ` wired to the virtual filesystem, authentic status bar.
 - **Synthesized sound + confetti** — Web Audio chimes/buzzes/fanfares and canvas-confetti celebrations (mutable, fully local).
 - **Dashboard** — readiness score, locked/active/completed day grid, weak-domain breakdown.
@@ -113,4 +115,9 @@ tests/
   smoke.ts             # engine assertions
   integration.ts       # 20-day structural + determinism validation
   e2e.ts               # every reference solution executed & graded (152/152)
+  vm-bridge.ts         # SSH bridge, snapshot hydrator, and node config tests
 ```
+
+## Disclaimer & Trademarks
+
+RHCSA Forge is an independent, unofficial open-source study tool and is **not affiliated with, endorsed by, or sponsored by Red Hat, Inc.** Red Hat®, Red Hat Enterprise Linux®, RHEL®, RHCSA®, and EX200 are trademarks or registered trademarks of Red Hat, Inc. All exercises are original practice tasks aligned with public exam objectives (no real exam questions or dumps), and passing practice exams does not guarantee passing an official exam. See [DISCLAIMER.md](DISCLAIMER.md) for full legal, NDA, Live SSH VM safety, and AI coach privacy notices.

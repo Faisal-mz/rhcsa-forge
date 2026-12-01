@@ -137,8 +137,11 @@ export default function MockExam({ day, onBack }: { day: Day; onBack: () => void
               <span className="pill">no hints</span>
             </div>
             <div className="text-sm text-text-mid leading-relaxed max-w-md">
-              <RichText text="Everything is **procedurally randomized** — treat it like the real thing. Offline man pages are available. Good luck!" />
+              <RichText text="Everything is **procedurally randomized** original practice content — treat it like a timed drill. Offline man pages are available. Good luck!" />
             </div>
+            <p className="text-[11px] text-text-low max-w-md leading-relaxed">
+              Unofficial study simulator (not affiliated with Red Hat, Inc.). Passing here does not guarantee an official EX200 exam pass.
+            </p>
             <Btn3D variant="crimson" size="lg" onClick={() => { sfxClick(); start(); }}>
               <Timer size={17} /> Begin Exam (3h)
             </Btn3D>

@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { defaultVmNodes, type ExecutionMode, type VmNodeConfig } from '../store';
+import type { VmNodeRuntime } from '../engine/vmAdapter';
 
 export interface VmContextValue {
   executionMode: ExecutionMode;
@@ -8,6 +9,9 @@ export interface VmContextValue {
   vmNodes: VmNodeConfig[];
   activeNodeId: string;
   realRebootOnGrade: boolean;
+  nodePasswords: Record<string, string>;
+  setNodePassword: (nodeId: string, password: string) => void;
+  withNodePassword: (node: VmNodeConfig) => VmNodeRuntime;
   setExecutionMode: (mode: ExecutionMode) => void;
   setActiveNodeId: (nodeId: string) => void;
   openVmSettings: () => void;
@@ -20,6 +24,9 @@ const DEFAULT_VALUE: VmContextValue = {
   vmNodes: defaultVmNodes(),
   activeNodeId: 'node1',
   realRebootOnGrade: false,
+  nodePasswords: {},
+  setNodePassword: () => {},
+  withNodePassword: node => node,
   setExecutionMode: () => {},
   setActiveNodeId: () => {},
   openVmSettings: () => {},

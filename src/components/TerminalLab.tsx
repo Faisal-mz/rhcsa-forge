@@ -40,7 +40,7 @@ export interface Props {
 }
 
 const WELCOME: TerminalLine[] = [
-  { kind: 'sys', text: 'Red Hat Enterprise Linux 10.0 (Cowl) — RHCSA Forge simulator' },
+  { kind: 'sys', text: 'RHEL 10-style simulated shell — RHCSA Forge (unofficial practice environment)' },
   { kind: 'sys', text: 'Kernel 6.12.0-0.el10.x86_64 on x86_64 — type help for built-ins' },
 ];
 
@@ -111,10 +111,10 @@ interface SshPromptState {
 const TerminalLab = forwardRef<TerminalLabHandle, Props>(function TerminalLab({ setup, configFiles, resetKey, onOpenMan, hintBar }, ref) {
   const vmCfg = useVmSettings();
   const isSsh = vmCfg.executionMode === 'ssh';
-  const activeNode = useMemo(
-    () => vmCfg.vmNodes.find(n => n.id === vmCfg.activeNodeId) ?? vmCfg.vmNodes[0],
-    [vmCfg.vmNodes, vmCfg.activeNodeId],
-  );
+  const activeNode = useMemo(() => {
+    const found = vmCfg.vmNodes.find(n => n.id === vmCfg.activeNodeId) ?? vmCfg.vmNodes[0];
+    return found ? vmCfg.withNodePassword(found) : found;
+  }, [vmCfg]);
   const sessionIdRef = useRef(`rf-${Math.random().toString(36).slice(2, 10)}`);
 
   const buildVm = () => {

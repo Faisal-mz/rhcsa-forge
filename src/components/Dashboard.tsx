@@ -338,6 +338,14 @@ export default function Dashboard({ days, progress, onOpenDay, onOpenDrill, onOp
               </section>
             );
           })}
+          <footer className="mt-8 border-t border-stroke pt-4 pb-6 text-xs text-text-low leading-relaxed space-y-1">
+            <div>
+              <strong>Disclaimer:</strong> RHCSA Forge is an independent, unofficial study project and is not affiliated with, endorsed by, or sponsored by Red Hat, Inc. Red Hat®, RHEL®, RHCSA®, and EX200 are trademarks of Red Hat, Inc.
+            </div>
+            <div>
+              All labs and mock exams are original educational practice exercises (not official exam questions or dumps) and do not guarantee passing the official exam. In Live VM mode, commands run directly on your configured hosts — snapshot lab VMs before testing.
+            </div>
+          </footer>
         </main>
 
         {/* ================= RIGHT: sticky sidebar ================= */}

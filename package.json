@@ -6,6 +6,7 @@
   "scripts": {
     "predev": "node scripts/sync-bridge.mjs",
     "dev": "vite",
+    "dev:vm": "node scripts/dev-with-bridge.mjs",
     "prebuild": "node scripts/sync-bridge.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",

@@ -8,6 +8,8 @@ export interface VmNodeConfig {
   id: string;
   label: string;
   sshTarget: string;
+  user?: string;
+  jumpHost?: string;
   port?: string;
   identityFile?: string;
   extraArgs?: string;
@@ -27,8 +29,8 @@ export interface Settings {
 
 export function defaultVmNodes(): VmNodeConfig[] {
   return [
-    { id: 'node1', label: 'node1', sshTarget: 'labA', port: '', identityFile: '', extraArgs: '', useSudo: false },
-    { id: 'node2', label: 'node2', sshTarget: 'labB', port: '', identityFile: '', extraArgs: '', useSudo: false },
+    { id: 'node1', label: 'node1', sshTarget: 'labA', user: '', jumpHost: '', port: '', identityFile: '', extraArgs: '', useSudo: false },
+    { id: 'node2', label: 'node2', sshTarget: 'labB', user: '', jumpHost: '', port: '', identityFile: '', extraArgs: '', useSudo: false },
   ];
 }
 export interface Stats {

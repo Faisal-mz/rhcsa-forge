@@ -5,8 +5,9 @@
 // (honoring ~/.ssh/config aliases like `labA` / `labB`, keys, ProxyJump, etc.)
 // ============================================================
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -48,17 +49,43 @@ export function buildSshArgs(node, { batch = false, tty = false } = {}) {
   if (!node || typeof node.sshTarget !== 'string') {
     throw new Error('Invalid node configuration: missing sshTarget');
   }
-  const target = node.sshTarget.trim();
+  let target = node.sshTarget.trim();
   if (!target || target.startsWith('-') || /[\r\n\0]/.test(target)) {
     throw new Error(`Invalid sshTarget "${target}"`);
   }
+
+  if (node.user && String(node.user).trim() && !target.includes('@')) {
+    const u = String(node.user).trim();
+    if (u.startsWith('-') || /[\s\r\n\0]/.test(u)) {
+      throw new Error(`Invalid SSH user "${u}"`);
+    }
+    target = `${u}@${target}`;
+  }
+
+  const extra = node.extraArgs && String(node.extraArgs).trim() ? splitArgs(String(node.extraArgs).trim()) : [];
+  const hasPassword = typeof node.password === 'string' && node.password.length > 0;
 
   const args = [];
   if (tty) args.push('-tt');
   else args.push('-T');
 
   args.push('-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3');
-  if (batch) args.push('-o', 'BatchMode=yes');
+  if (!extra.some(a => a.includes('StrictHostKeyChecking'))) {
+    args.push('-o', 'StrictHostKeyChecking=accept-new');
+  }
+  if (hasPassword) {
+    args.push('-o', 'NumberOfPasswordPrompts=2');
+  } else if (batch) {
+    args.push('-o', 'BatchMode=yes');
+  }
+
+  if (node.jumpHost && String(node.jumpHost).trim()) {
+    const j = String(node.jumpHost).trim();
+    if (j.startsWith('-') || /[\r\n\0]/.test(j)) {
+      throw new Error(`Invalid jumpHost "${j}"`);
+    }
+    args.push('-J', j);
+  }
 
   if (node.port && String(node.port).trim()) {
     const p = Number(String(node.port).trim());
@@ -76,8 +103,8 @@ export function buildSshArgs(node, { batch = false, tty = false } = {}) {
     args.push('-i', keyPath);
   }
 
-  if (node.extraArgs && String(node.extraArgs).trim()) {
-    args.push(...splitArgs(String(node.extraArgs).trim()));
+  if (extra.length) {
+    args.push(...extra);
   }
 
   args.push('--', target);
@@ -88,11 +115,56 @@ function nodeFingerprint(node) {
   return JSON.stringify([
     node.id,
     node.sshTarget,
+    node.user || '',
+    node.jumpHost || '',
     node.port || '',
     node.identityFile || '',
     node.extraArgs || '',
     !!node.useSudo,
+    !!node.password,
   ]);
+}
+
+/** Create an ephemeral SSH_ASKPASS helper when node.password is supplied */
+function prepareSshEnv(node) {
+  if (!node || typeof node.password !== 'string' || !node.password.length) {
+    return { env: process.env, cleanup: () => {} };
+  }
+  const id = crypto.randomBytes(6).toString('hex');
+  const tmpDir = os.tmpdir();
+  const createdFiles = [];
+  let askpassPath;
+
+  if (process.platform === 'win32') {
+    const jsPath = path.join(tmpDir, `rhcsa-ap-${id}.cjs`);
+    const cmdPath = path.join(tmpDir, `rhcsa-ap-${id}.cmd`);
+    fs.writeFileSync(jsPath, 'process.stdout.write(process.env.RHCSA_SSH_PASS || "");\n', { mode: 0o600 });
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}"\r\n`, { mode: 0o700 });
+    createdFiles.push(jsPath, cmdPath);
+    askpassPath = cmdPath;
+  } else {
+    const shPath = path.join(tmpDir, `rhcsa-ap-${id}.sh`);
+    fs.writeFileSync(shPath, '#!/bin/sh\nprintf "%s\\n" "$RHCSA_SSH_PASS"\n', { mode: 0o700 });
+    createdFiles.push(shPath);
+    askpassPath = shPath;
+  }
+
+  const env = {
+    ...process.env,
+    SSH_ASKPASS: askpassPath,
+    SSH_ASKPASS_REQUIRE: 'force',
+    DISPLAY: process.env.DISPLAY || 'rhcsa-forge:0',
+    RHCSA_SSH_PASS: node.password,
+  };
+
+  return {
+    env,
+    cleanup: () => {
+      for (const f of createdFiles) {
+        try { fs.unlinkSync(f); } catch { /* ignore */ }
+      }
+    },
+  };
 }
 
 function shellQuote(str) {
@@ -111,7 +183,8 @@ function runSshOnce(node, remoteCmd, { stdinData = '', timeoutMs = 30000, batch 
     }
     args.push(remoteCmd);
 
-    const child = spawn(SSH_BIN, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const { env, cleanup } = prepareSshEnv(node);
+    const child = spawn(SSH_BIN, args, { shell: false, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let finished = false;
@@ -120,6 +193,7 @@ function runSshOnce(node, remoteCmd, { stdinData = '', timeoutMs = 30000, batch 
       if (finished) return;
       finished = true;
       child.kill('SIGTERM');
+      cleanup();
       reject(new Error(`SSH command timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
@@ -129,12 +203,14 @@ function runSshOnce(node, remoteCmd, { stdinData = '', timeoutMs = 30000, batch 
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      cleanup();
       reject(err);
     });
     child.on('close', code => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      cleanup();
       resolve({ code: code ?? 1, stdout, stderr });
     });
 
@@ -149,6 +225,7 @@ function destroySession(key) {
   if (!s) return;
   sessions.delete(key);
   try { s.child.kill('SIGTERM'); } catch { /* ignore */ }
+  try { s.envCleanup?.(); } catch { /* ignore */ }
 }
 
 /** Create or retrieve a persistent bash-over-ssh session */
@@ -165,11 +242,13 @@ function getOrCreateSession(sessionId, node) {
   const remoteShell = node.useSudo ? 'sudo -n bash -s' : 'bash -s';
   args.push(remoteShell);
 
-  const child = spawn(SSH_BIN, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+  const { env, cleanup: envCleanup } = prepareSshEnv(node);
+  const child = spawn(SSH_BIN, args, { shell: false, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const session = {
     key,
     fp,
     child,
+    envCleanup,
     alive: true,
     busy: false,
     outBuf: '',
@@ -182,6 +261,7 @@ function getOrCreateSession(sessionId, node) {
   const cleanup = (reason) => {
     if (!session.alive) return;
     session.alive = false;
+    try { envCleanup(); } catch { /* ignore */ }
     if (session.currentRun) {
       session.currentRun.onClose(reason);
       session.currentRun = null;
@@ -244,6 +324,96 @@ function getOrCreateSession(sessionId, node) {
 
   sessions.set(key, session);
   return { key, session };
+}
+
+/** Ensure local SSH keypair exists and install its public key on target VM */
+async function setupSshKey(node) {
+  const sshDir = path.join(os.homedir(), '.ssh');
+  fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+
+  let keyPath = node.identityFile ? String(node.identityFile).trim() : '';
+  if (keyPath.startsWith('~/') || keyPath.startsWith('~\\')) {
+    keyPath = path.join(os.homedir(), keyPath.slice(2));
+  }
+  const candidates = keyPath
+    ? [keyPath.endsWith('.pub') ? keyPath : `${keyPath}.pub`]
+    : [path.join(sshDir, 'id_ed25519.pub'), path.join(sshDir, 'id_rsa.pub')];
+
+  let pubPath = candidates.find(p => fs.existsSync(p));
+  if (!pubPath) {
+    const privPath = path.join(sshDir, 'id_ed25519');
+    execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', privPath], { stdio: 'pipe' });
+    pubPath = `${privPath}.pub`;
+  }
+
+  const pubKey = fs.readFileSync(pubPath, 'utf8').trim();
+  if (!pubKey) throw new Error(`Public key file ${pubPath} is empty`);
+
+  const installCmd = 'umask 077 && mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys';
+  const res = await runSshOnce(node, installCmd, { stdinData: pubKey + '\n', timeoutMs: 20000 });
+  if (res.code !== 0) {
+    throw new Error(res.stderr.trim() || `Key install failed (exit ${res.code})`);
+  }
+
+  // Verify passwordless login without password
+  const verifyNode = { ...node, password: '' };
+  const check = await runSshOnce(verifyNode, 'hostname -f 2>/dev/null || hostname', { timeoutMs: 10000, batch: true });
+  return {
+    ok: true,
+    pubPath,
+    passwordless: check.code === 0,
+    hostname: check.stdout.trim(),
+    note: check.code === 0
+      ? 'Passwordless SSH verified!'
+      : 'Key appended, but passwordless check still failed (check ProxyJump key or sshd PubkeyAuthentication).',
+  };
+}
+
+/** Write clean managed Host blocks into ~/.ssh/config */
+export function buildManagedSshConfigBlock(nodes = []) {
+  const startMarker = '# >>> RHCSA Forge managed nodes >>>';
+  const endMarker = '# <<< RHCSA Forge managed nodes <<<';
+  const blocks = [startMarker];
+  const jumpsSeen = new Set();
+
+  for (const n of nodes) {
+    if (!n || !n.sshTarget) continue;
+    const rawTarget = String(n.sshTarget).trim();
+    const atIdx = rawTarget.indexOf('@');
+    const hostPart = atIdx >= 0 ? rawTarget.slice(atIdx + 1) : rawTarget;
+    const userPart = (n.user && String(n.user).trim()) || (atIdx >= 0 ? rawTarget.slice(0, atIdx) : '');
+    const alias = (n.label && String(n.label).trim().replace(/\s+/g, '-')) || hostPart;
+
+    blocks.push(`Host ${alias}`);
+    blocks.push(`  HostName ${hostPart}`);
+    if (userPart) blocks.push(`  User ${userPart}`);
+    if (n.port && String(n.port).trim()) blocks.push(`  Port ${String(n.port).trim()}`);
+    if (n.identityFile && String(n.identityFile).trim()) blocks.push(`  IdentityFile ${String(n.identityFile).trim()}`);
+    if (n.jumpHost && String(n.jumpHost).trim()) {
+      const j = String(n.jumpHost).trim();
+      blocks.push(`  ProxyJump ${j}`);
+      jumpsSeen.add(j);
+    }
+    blocks.push('');
+  }
+  void jumpsSeen;
+  blocks.push(endMarker);
+  return blocks.join('\n');
+}
+
+function writeManagedSshConfig(nodes = []) {
+  const sshDir = path.join(os.homedir(), '.ssh');
+  fs.mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+  const cfgPath = path.join(sshDir, 'config');
+  let existing = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : '';
+  const startMarker = '# >>> RHCSA Forge managed nodes >>>';
+  const endMarker = '# <<< RHCSA Forge managed nodes <<<';
+  const re = new RegExp(`${startMarker}[\\s\\S]*?${endMarker}\\r?\\n?`, 'g');
+  existing = existing.replace(re, '').trimEnd();
+  const block = buildManagedSshConfigBlock(nodes);
+  const next = existing ? `${existing}\n\n${block}\n` : `${block}\n`;
+  fs.writeFileSync(cfgPath, next, { mode: 0o600 });
+  return cfgPath;
 }
 
 /** Read a remote file safely using base64 */
@@ -905,6 +1075,16 @@ export async function handleBridgeRequest(req, res) {
         }
         const [hostname = '', user = '', osName = '', kernel = ''] = resSsh.stdout.trim().split('\n');
         return sendJson(res, 200, { ok: true, hostname, user, os: osName, kernel });
+      }
+
+      if (url.pathname === '/api/setup-key') {
+        const result = await setupSshKey(node);
+        return sendJson(res, 200, result);
+      }
+
+      if (url.pathname === '/api/write-ssh-config') {
+        const cfgPath = writeManagedSshConfig(Array.isArray(body.nodes) ? body.nodes : []);
+        return sendJson(res, 200, { ok: true, path: cfgPath });
       }
 
       if (url.pathname === '/api/exec') {

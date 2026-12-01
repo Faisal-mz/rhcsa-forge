@@ -15,6 +15,20 @@ export interface BridgeHealth {
   error?: string;
 }
 
+export interface VmNodeRuntime extends VmNodeConfig {
+  /** Session-only password (kept in memory only, never persisted to localStorage) */
+  password?: string;
+}
+
+export interface SetupKeyResult {
+  ok: boolean;
+  pubPath?: string;
+  passwordless?: boolean;
+  hostname?: string;
+  note?: string;
+  error?: string;
+}
+
 export interface VmTestResult {
   ok: boolean;
   hostname?: string;
@@ -88,11 +102,27 @@ export async function checkBridgeHealth(bridgeUrl: string, token = ''): Promise<
   }
 }
 
-export async function testVmNode(bridgeUrl: string, token: string, node: VmNodeConfig): Promise<VmTestResult> {
+export async function testVmNode(bridgeUrl: string, token: string, node: VmNodeRuntime): Promise<VmTestResult> {
   try {
     return await postJson<VmTestResult>(bridgeUrl, token, '/api/test', { node });
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Bridge request failed' };
+  }
+}
+
+export async function setupVmSshKey(bridgeUrl: string, token: string, node: VmNodeRuntime): Promise<SetupKeyResult> {
+  try {
+    return await postJson<SetupKeyResult>(bridgeUrl, token, '/api/setup-key', { node });
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'SSH key setup failed' };
+  }
+}
+
+export async function saveManagedSshConfig(bridgeUrl: string, token: string, nodes: VmNodeConfig[]): Promise<{ ok: boolean; path?: string; error?: string }> {
+  try {
+    return await postJson<{ ok: boolean; path?: string; error?: string }>(bridgeUrl, token, '/api/write-ssh-config', { nodes });
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Failed writing ~/.ssh/config' };
   }
 }
 

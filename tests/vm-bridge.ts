@@ -5,7 +5,7 @@ import {
   userExists, userHasUid, userInSuppGroup, fileModeIs, aclHas, fileCtxIs,
   lvMountedPersistently, fwPermanent, fwRuntime, seBoolPermanentOn, connHasIp, connAutoconnect,
 } from '../src/engine/grading';
-import { buildSshArgs, splitArgs, handleBridgeRequest } from '../server/vm-bridge.mjs';
+import { buildSshArgs, splitArgs, handleBridgeRequest, buildManagedSshConfigBlock } from '../server/vm-bridge.mjs';
 
 let failures = 0;
 function t(label: string, cond: boolean, extra?: string) {
@@ -44,10 +44,28 @@ console.log('== SSH Bridge Args & Validation ==');
     argsA.includes('BatchMode=yes') && argsA[argsA.length - 2] === '--' && argsA[argsA.length - 1] === 'labA');
 
   const argsCustom = buildSshArgs({
-    id: 'custom', label: 'custom', sshTarget: 'student@10.0.0.5', port: '2222', extraArgs: '-J bastion',
-  });
-  t('buildSshArgs includes port and extraArgs',
-    argsCustom.includes('-p') && argsCustom.includes('2222') && argsCustom.includes('-J') && argsCustom.includes('bastion'));
+    id: 'custom', label: 'custom', sshTarget: '172.16.0.111', user: 'root', jumpHost: 'root@192.168.10.2', port: '2222', extraArgs: '-o Compression=yes',
+  }, { batch: true });
+  t('buildSshArgs prepends user@, adds -J jumpHost, port, and StrictHostKeyChecking=accept-new',
+    argsCustom.includes('-J') && argsCustom.includes('root@192.168.10.2')
+    && argsCustom.includes('-p') && argsCustom.includes('2222')
+    && argsCustom.includes('StrictHostKeyChecking=accept-new')
+    && argsCustom[argsCustom.length - 1] === 'root@172.16.0.111');
+
+  const argsWithPw = buildSshArgs({
+    id: 'pw', label: 'pw', sshTarget: '172.16.0.111', user: 'root', password: 'secret',
+  }, { batch: true });
+  t('buildSshArgs omits BatchMode and enables NumberOfPasswordPrompts when password is provided',
+    !argsWithPw.includes('BatchMode=yes') && argsWithPw.includes('NumberOfPasswordPrompts=2'));
+
+  const cfgBlock = buildManagedSshConfigBlock([
+    { id: 'n1', label: 'labA', sshTarget: '172.16.0.111', user: 'root', jumpHost: '192.168.10.2' },
+    { id: 'n2', label: 'labB', sshTarget: '172.16.0.114', user: 'root', jumpHost: '192.168.10.2' },
+  ]);
+  t('buildManagedSshConfigBlock emits non-overlapping Host labA and Host labB blocks',
+    cfgBlock.includes('Host labA\n  HostName 172.16.0.111')
+    && cfgBlock.includes('Host labB\n  HostName 172.16.0.114')
+    && cfgBlock.includes('ProxyJump 192.168.10.2'));
 
   let threwFlagInjection = false;
   try { buildSshArgs({ id: 'bad', label: 'bad', sshTarget: '-oProxyCommand=evil' }); }
